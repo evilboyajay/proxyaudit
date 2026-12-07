@@ -1280,11 +1280,89 @@ function flushSegment(run) {
   if (isActive(run.convId)) actStreamEl = null; // next text starts a fresh bubble
 }
 function chatSetBusy(busy) {
-  // The Send button doubles as Stop while THIS conversation's turn runs.
-  const sb = $('#chatSendBtn');
-  sb.textContent = busy ? 'Stop' : 'Send';
-  sb.classList.toggle('danger', busy);
   $('#chatStopBtn').disabled = !busy;
+  refreshSendBtn();
+}
+// While THIS conversation's turn runs, the Send button queues what's typed, or
+// doubles as Stop when the input is empty.
+function refreshSendBtn() {
+  const sb = $('#chatSendBtn');
+  const busy = runs.has(chatActiveId);
+  const typed = !!$('#chatInput').value.trim();
+  sb.textContent = !busy ? 'Send' : typed ? 'Queue' : 'Stop';
+  sb.classList.toggle('danger', busy && !typed);
+}
+
+// ---- message queue (Claude-Code-style) ----
+// Messages sent while a conversation is working wait here, per conversation,
+// and go out together as the next turn when the current one finishes.
+const chatQueues = new Map(); // convId -> [{ id, text }]
+let chatQueueSeq = 0;
+function queueMessage(convId, text) {
+  if (!chatQueues.has(convId)) chatQueues.set(convId, []);
+  chatQueues.get(convId).push({ id: ++chatQueueSeq, text });
+  if (isActive(convId)) renderQueue();
+}
+// Remove and return the whole queue for convId as one message (or null).
+function takeQueue(convId) {
+  const q = chatQueues.get(convId);
+  chatQueues.delete(convId);
+  if (isActive(convId)) renderQueue();
+  return q && q.length ? q.map((m) => m.text).join('\n\n') : null;
+}
+function renderQueue() {
+  const box = $('#chatQueue');
+  const q = chatQueues.get(chatActiveId) || [];
+  box.classList.toggle('hidden', !q.length);
+  box.innerHTML = !q.length ? '' :
+    `<div class="chat-queue-head">${q.length} queued · sends when Claude finishes · ↑ to edit · Esc to interrupt</div>` +
+    q.map((m) => `<div class="chat-queue-item" data-id="${m.id}">
+      <span class="chat-queue-text">${esc(m.text)}</span>
+      <button class="btn sm" data-act="now" title="Interrupt Claude and send this now">Send now</button>
+      <button class="btn sm" data-act="del" title="Remove from queue">✕</button>
+    </div>`).join('');
+}
+$('#chatQueue').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const id = +btn.closest('.chat-queue-item').dataset.id;
+  const q = chatQueues.get(chatActiveId) || [];
+  const i = q.findIndex((m) => m.id === id);
+  if (i < 0) return;
+  const [item] = q.splice(i, 1);
+  if (!q.length) chatQueues.delete(chatActiveId);
+  renderQueue();
+  if (btn.dataset.act === 'now') {
+    // Interrupt the current turn and send this one immediately; anything
+    // else still queued goes out after it.
+    if (runs.has(chatActiveId)) stopChat();
+    sendChat(item.text);
+  }
+});
+// Esc / Stop: interrupt, and hand queued messages back to the input to edit.
+function interruptChat() {
+  const queued = takeQueue(chatActiveId);
+  stopChat();
+  if (queued) {
+    const input = $('#chatInput');
+    input.value = [queued, input.value].filter((s) => s.trim()).join('\n');
+    input.focus();
+    refreshSendBtn();
+  }
+}
+// Send what was queued during the last turn as the run's next turn.
+function sendQueuedRun(run, text) {
+  if (!runs.has(run.convId)) {
+    // Stopped in the meantime — put the messages back rather than lose them.
+    const q = chatQueues.get(run.convId) || [];
+    chatQueues.set(run.convId, [{ id: ++chatQueueSeq, text }, ...q]);
+    if (isActive(run.convId)) renderQueue();
+    return;
+  }
+  api.chatAppend(run.convId, { role: 'user', content: text });
+  if (isActive(run.convId)) { chatAppend('user', esc(text).replace(/\n/g, '<br>')); scrollMessages(true); }
+  launchTurn(run, text);
+  chatLoadList();
 }
 // Stop ONLY the conversation currently on screen; background runs keep going.
 function stopChat() {
@@ -1343,6 +1421,7 @@ async function chatLoadList() {
       // Stop its background run first, if any.
       const r = runs.get(c.id);
       if (r) { try { api.assistantStop(r.turnId); } catch (_) {} runs.delete(c.id); turnToConv.delete(r.turnId); }
+      chatQueues.delete(c.id);
       await api.chatDelete(c.id);
       if (chatActiveId === c.id) chatStartNew();
       else chatLoadList();
@@ -1435,6 +1514,7 @@ async function chatOpen(id) {
   const run = runs.get(id);
   if (run) { chatSessionId = run.sessionId || chatSessionId; reattachRun(run); chatSetBusy(true); }
   else chatSetBusy(false);
+  renderQueue();
   updateGoalBar();
   chatLoadList();
 }
@@ -1444,6 +1524,7 @@ function chatStartNew() {
   chatSessionId = null;
   $('#chatMessages').innerHTML = CHAT_HELLO;
   chatSetBusy(false);
+  renderQueue();
   updateGoalBar();
   chatLoadList();
 }
@@ -1595,8 +1676,15 @@ async function sendChat(explicitMsg) {
   if (!msg) return;
   if (typed && msg.startsWith('/') && handleSlash(msg)) { input.value = ''; return; }
   // Don't start a second turn in a conversation that's already working.
-  if (runs.has(chatActiveId)) { toast('This chat is already working — open or create another chat to run in parallel'); return; }
+  // Conversation already working: queue it for when the turn finishes.
+  if (runs.has(chatActiveId)) {
+    if (typed) input.value = '';
+    queueMessage(chatActiveId, msg);
+    refreshSendBtn();
+    return;
+  }
   if (typed) input.value = '';
+  refreshSendBtn();
   const convId = await chatEnsureActive();
   await api.chatAppend(convId, { role: 'user', content: msg });
   chatAppend('user', esc(msg).replace(/\n/g, '<br>'));
@@ -1610,21 +1698,29 @@ async function sendChat(explicitMsg) {
 }
 
 $('#chatSendBtn').addEventListener('click', () => {
-  if (runs.has(chatActiveId)) stopChat();
+  if (runs.has(chatActiveId) && !$('#chatInput').value.trim()) interruptChat();
   else sendChat();
 });
+$('#chatInput').addEventListener('input', refreshSendBtn);
 $('#chatInput').addEventListener('keydown', (e) => {
+  const input = e.target;
   if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
-    if (!runs.has(chatActiveId)) sendChat();
+    sendChat(); // queues automatically while the chat is working
+  }
+  // ↑ on an empty input pulls queued messages back for editing.
+  if (e.key === 'ArrowUp' && !input.value && chatQueues.has(chatActiveId)) {
+    e.preventDefault();
+    input.value = takeQueue(chatActiveId);
+    refreshSendBtn();
   }
   // Esc interrupts the on-screen conversation's response (Claude-Code-style).
   if (e.key === 'Escape' && runs.has(chatActiveId)) {
     e.preventDefault();
-    stopChat();
+    interruptChat();
   }
 });
-$('#chatStopBtn').addEventListener('click', stopChat);
+$('#chatStopBtn').addEventListener('click', interruptChat);
 $('#chatGoalClear').addEventListener('click', () => { clearGoal(); toast('Goal cleared'); });
 $('#chatNewBtn').addEventListener('click', () => { chatStartNew(); });
 $('#chatAuditAllBtn').addEventListener('click', () => {
@@ -1828,11 +1924,17 @@ function finishRun(run, event) {
   }
 
   let continued = false;
-  if (!event.error && run.goal) {
-    if (/GOAL\s*COMPLETE/i.test(run.turnText)) {
-      if (active) toast('🎯 Goal complete');
-      run.goal = null;
-    } else if (run.goalIter < CHAT_GOAL_MAX) {
+  if (!event.error && run.goal && /GOAL\s*COMPLETE/i.test(run.turnText)) {
+    if (active) toast('🎯 Goal complete');
+    run.goal = null;
+  }
+  // Messages queued during this turn go out next (ahead of any goal step).
+  const queued = run.stopped ? null : takeQueue(run.convId);
+  if (queued) {
+    continued = true;
+    setTimeout(() => sendQueuedRun(run, queued), 150);
+  } else if (!event.error && run.goal) {
+    if (run.goalIter < CHAT_GOAL_MAX) {
       run.goalIter += 1;
       continued = true;
       setTimeout(() => goalContinueRun(run), 500);
@@ -1845,6 +1947,7 @@ function finishRun(run, event) {
   if (!continued) {
     runs.delete(run.convId);
     turnToConv.delete(run.turnId);
+    if (active) refreshSendBtn();
   }
   if (active) updateGoalBar();
   chatLoadList();
