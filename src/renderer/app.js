@@ -763,18 +763,31 @@ function saveRepeaterTab() {
   t.url = $('#repUrl').value;
   t.request = $('#repRequest').value;
 }
-function sendFlowToRepeater(flow) {
+function sendFlowToRepeater(flow, opts = {}) {
   saveRepeaterTab();
-  const { body } = { body: flow.request ? flow.request.body : '' };
+  const body = flow.request ? flow.request.body : '';
   const headers = headerLines(flow.request ? flow.request.headers : {});
   newRepeaterTab({
-    name: flow.method + ' ' + flow.host,
+    name: opts.name || (flow.method + ' ' + flow.host),
     method: flow.method,
     url: flow.url,
     request: headers + '\n\n' + (body || ''),
   });
-  showView('repeater');
-  toast('Sent to Repeater');
+  if (opts.focus !== false) showView('repeater');
+  toast(opts.toastMsg || 'Sent to Repeater');
+}
+// Build a flow-shaped object from a raw request spec the Build agent supplies.
+function flowFromAgentSpec(spec) {
+  let u = null;
+  try { u = new URL(spec.url); } catch (_) { /* leave fields blank */ }
+  return {
+    method: String(spec.method || 'GET').toUpperCase(),
+    url: spec.url,
+    scheme: u ? u.protocol.replace(/:$/, '') : 'https',
+    host: u ? u.host : '',
+    path: u ? (u.pathname + u.search) : '/',
+    request: { headers: spec.headers || {}, body: spec.body || '' },
+  };
 }
 $('#repSendBtn').addEventListener('click', async () => {
   saveRepeaterTab();
@@ -2479,7 +2492,7 @@ api.on('evt:intruder-done', ({ attackId, done, total, stopped }) => {
   $('#intrCount').textContent = `${done} / ${total}${stopped ? ' (stopped)' : ' (done)'}`;
   toast(stopped ? 'Attack stopped' : 'Attack finished');
 });
-function sendFlowToIntruder(flow) {
+function sendFlowToIntruder(flow, opts = {}) {
   $('#intrTarget').value = `${flow.scheme}://${flow.host}`;
   const headers = flow.request
     ? Object.entries(flow.request.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n')
@@ -2487,15 +2500,35 @@ function sendFlowToIntruder(flow) {
   $('#intrTemplate').value =
     `${flow.method} ${flow.path} HTTP/1.1\n${headers}\n\n` +
     (flow.request && flow.request.body ? flow.request.body : '');
-  showView('intruder');
+  if (opts.focus !== false) showView('intruder');
   updateIntrCount();
-  toast('Sent to Intruder — wrap a value in § to mark a position');
+  toast(opts.toastMsg || 'Sent to Intruder — wrap a value in § to mark a position');
 }
 $('#toIntruderBtn').addEventListener('click', () => {
   const flow = selectFlow._current;
   if (flow) sendFlowToIntruder(flow);
 });
 updateIntrCount();
+
+// The Build agent can STAGE requests into Repeater / Intruder (it transmits
+// nothing — just loads the request into the tab for the tester to fire). Don't
+// steal focus from Build while the agent is working; toast + badge the target
+// tab instead so the user knows something landed.
+api.on('evt:assistant-to-repeater', (spec) => {
+  if (!spec || !spec.url) return;
+  sendFlowToRepeater(flowFromAgentSpec(spec), {
+    focus: false,
+    name: spec.name || undefined,
+    toastMsg: '🤖 Agent staged a request in Repeater',
+  });
+});
+api.on('evt:assistant-to-intruder', (spec) => {
+  if (!spec || !spec.url) return;
+  sendFlowToIntruder(flowFromAgentSpec(spec), {
+    focus: false,
+    toastMsg: '🤖 Agent staged a request in Intruder — mark positions with § and run',
+  });
+});
 
 // ============================ comparer ============================
 let cmpMode = 'line';
@@ -2984,7 +3017,13 @@ function collabApplyStatus(s) {
   else if (s.starting) txt.textContent = 'Starting tunnel…';
   else if (s.running) txt.textContent = 'Tunnel live';
   else txt.textContent = 'Stopped';
-  $('#collabUrl').textContent = s.publicUrl || '';
+  // #collabUrl holds the last GENERATED payload URL (set by Generate), not the
+  // base tunnel URL — so don't clobber it on status updates. Only clear it and
+  // the copy button when the tunnel isn't up.
+  if (!s.running) {
+    $('#collabUrl').textContent = '';
+    $('#collabCopyBtn').disabled = true;
+  }
 }
 $('#collabStartBtn').addEventListener('click', async () => {
   $('#collabStatusText').textContent = 'Starting tunnel…';
@@ -2998,8 +3037,19 @@ $('#collabStopBtn').addEventListener('click', async () => {
 $('#collabGenBtn').addEventListener('click', async () => {
   const p = await api.collabGenerate();
   if (p.error) { toast('⚠ ' + p.error); return; }
-  try { await navigator.clipboard.writeText(p.httpUrl); } catch (_) {}
-  toast('Payload copied: ' + p.httpUrl);
+  $('#collabUrl').textContent = p.httpUrl;
+  $('#collabCopyBtn').disabled = false;
+  toast('Payload generated — click Copy to grab the URL');
+});
+$('#collabCopyBtn').addEventListener('click', async () => {
+  const url = $('#collabUrl').textContent.trim();
+  if (!url) { toast('Generate a payload first'); return; }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Payload URL copied');
+  } catch (_) {
+    toast('⚠ Could not copy to clipboard');
+  }
 });
 function renderCollabTable() {
   $('#collabCount').textContent = collabRows.size;

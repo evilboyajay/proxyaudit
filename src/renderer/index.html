@@ -585,6 +585,7 @@
             <span id="collabStatusText" class="muted">Checking cloudflared…</span>
             <div class="spacer"></div>
             <code id="collabUrl" class="path"></code>
+            <button class="btn sm" id="collabCopyBtn" title="Copy payload URL" disabled aria-label="Copy payload URL">📋 Copy</button>
           </div>
           <div class="split">
             <div class="table-wrap">
@@ -608,7 +609,7 @@
               </div>
               <pre class="raw" id="collabRaw">No interactions yet.
 
-Start the tunnel, click "Generate payload", and use that URL as an out-of-band callback in a test (blind SSRF, blind XSS beacon, webhook, XXE). Any HTTP hit shows up here.
+Start the tunnel, click "Generate payload", then "Copy", and use that URL as an out-of-band callback in a test (blind SSRF, blind XSS beacon, webhook, XXE). Any HTTP hit shows up here.
 
 Requires cloudflared:  brew install cloudflared</pre>
             </div>
