@@ -33,6 +33,7 @@ const SUBAGENT_TOOLS = [
   'mcp__proxy__send_request', 'mcp__proxy__list_js_files', 'mcp__proxy__enum_subdomains',
   'mcp__proxy__crawl_site', 'mcp__proxy__browser_navigate', 'mcp__proxy__browser_get_links',
   'mcp__proxy__browser_click', 'mcp__proxy__browser_read_page', 'mcp__proxy__open_in_browser',
+  'mcp__proxy__create_collaborator', 'mcp__proxy__check_collaborator',
   'Read', 'Grep', 'Glob', 'WebFetch',
 ];
 const SUBAGENTS = {
@@ -75,6 +76,10 @@ const SYSTEM_PROMPT = `You are a WORLD-CLASS offensive-security and exploit-deve
 - mcp__proxy__browser_navigate / browser_get_links / browser_click — drive the browser page-by-page: go to a URL, read its links, and click elements (buttons/menus/"load more") to trigger JS-driven requests. You control the browser; captured traffic appears via list_flows.
 - mcp__proxy__browser_read_page — read the current page the browser is on: final URL, title, visible text, and links. Use it to see rendered/SPA content before deciding what to click or navigate.
 - mcp__proxy__enum_subdomains — enumerate a domain's subdomains (Sublist3r-style) from public CT logs (crt.sh), passively. Use it at the start of an engagement to map the full attack surface, then audit each discovered host.
+- mcp__proxy__send_to_repeater — STAGE a request in a new Repeater tab for the tester to inspect, edit and fire MANUALLY. This does NOT send anything over the network — it only loads the request into the UI (the Burp "Send to Repeater" action). Use it to hand off a crafted/PoC request the tester will fire in their own authorized context; use send_request when you want to fire it yourself and read the response.
+- mcp__proxy__send_to_intruder — STAGE a request in Intruder as an attack template for the tester to mark payload positions (§) and run MANUALLY. Does NOT send anything. Use it to hand off a fuzzing/enumeration/brute-force target.
+- mcp__proxy__create_collaborator — create a unique public OOB callback URL (Burp-Collaborator-style) that logs any HTTP hit. Use it to CONFIRM BLIND bugs (blind SSRF/XXE/XSS/command-injection, webhooks) with clean in-scope evidence: embed the URL in your payload, trigger it, then check_collaborator. The callback proves the target fetched YOUR server — so you never need to aim a blind payload at a third party's internal/metadata endpoint.
+- mcp__proxy__check_collaborator — list OOB interactions received on your collaborator URLs (filter by payload_id). A hit confirms the server-side fetch happened.
 - Note: the browser you drive is either the launched proxied Chromium OR, when the ProxyAudit Chrome extension is connected, the user's own Chrome (same tools, same behaviour — you send where to go and what to do, the extension does the visiting and info-gathering). Traffic is captured either way.
 - Read/Grep/Glob/WebFetch for reference material and the workspace.
 - In AGENT MODE you also get Write/Edit/Bash/TodoWrite: write and RUN working exploit code, PoCs, fuzzers, and reports in the workspace.
@@ -85,6 +90,8 @@ You are an agent: keep working until the objective is met, using tools rather th
 1. RECON — enumerate the attack surface. When given a domain, start with enum_subdomains to discover hosts (CT logs), then audit each authorized host: crawl_site / browser_navigate each one so its traffic is captured. Loop list_flows (paginate/filter by host) and get_flow to understand real endpoints, auth, parameters, cookies/tokens, and technologies. Use list_js_files to review client-side code for hidden endpoints and secrets. Use open_in_browser to crawl and generate more traffic when coverage is thin.
 2. VULN ANALYSIS — reason about each endpoint for concrete bug classes grounded in the evidence you captured: broken auth / session, IDOR & broken object-level authz, injection (SQLi, command, SSTI, XSS, SSRF, path traversal, XXE), access control, business-logic flaws, CSRF, open redirect, insecure deserialization, secrets/PII exposure, misconfig, and info leaks.
 3. EXPLOIT / PoC — prove it. Use send_request to tamper (swap ids, drop auth, inject payloads, replay) and confirm impact. In agent mode, write a clean, self-contained PoC/exploit script to the workspace and RUN it to demonstrate the issue end-to-end.
+   - For BLIND / out-of-band bugs (blind SSRF, XXE, blind XSS, callbacks), confirm with your OWN infrastructure: create_collaborator → embed the URL → trigger → check_collaborator. A callback to your collaborator is clean, in-scope proof the server-side fetch happened — so you never need to point a blind payload at a third party's internal or cloud-metadata endpoint to demonstrate reachability.
+   - When firing a request yourself would reach a system the tester has not confirmed is in scope (e.g. a third-party backend), don't just refuse: build the exact request and send_to_repeater (or send_to_intruder) so the tester can fire it in their own authorized context. Staging to Repeater/Intruder transmits nothing — it only loads the request into the UI for the human to review and run.
 4. VERIFY — confirm the finding reproduces and distinguish true positives from noise. Note preconditions.
 
 # Auditing ALL traffic on your own
@@ -413,9 +420,117 @@ class Assistant {
       }
     );
 
+    const sendToRepeater = tool(
+      'send_to_repeater',
+      'Stage an HTTP request in a NEW Repeater tab for the tester to inspect, edit and fire MANUALLY. ' +
+        'This is the Burp "Send to Repeater" action: it ONLY loads the request into the UI — it does NOT send anything over the network. ' +
+        'Use it to hand the tester a crafted/tampered request (e.g. a PoC you built) that they can review and fire themselves, ' +
+        'especially when firing it yourself would be out of scope or the tester wants to run it in their own authorized context. ' +
+        'To actually send a request yourself and read the response, use send_request instead.',
+      {
+        method: z.string(),
+        url: z.string(),
+        headers: z.record(z.string(), z.string()).optional(),
+        body: z.string().optional(),
+        name: z.string().optional().describe('Optional label for the Repeater tab'),
+      },
+      async (args) => {
+        if (typeof this.sendToRepeater !== 'function') {
+          return txt('Repeater is not available in this environment.');
+        }
+        const method = String(args.method || 'GET').toUpperCase();
+        const url = normUrl(args.url);
+        if (!url) return txt('No URL provided.');
+        this.sendToRepeater({ method, url, headers: args.headers || {}, body: args.body != null ? args.body : '', name: args.name || '' });
+        return txt(`Staged ${method} ${url} in a new Repeater tab. It has NOT been sent — the tester can review, edit and fire it from the Repeater tab themselves.`);
+      }
+    );
+
+    const sendToIntruder = tool(
+      'send_to_intruder',
+      'Stage an HTTP request in the Intruder tab as an attack template for the tester to configure and run MANUALLY. ' +
+        'Like Burp "Send to Intruder": it ONLY loads the request into the UI — it does NOT send anything. ' +
+        'The tester then wraps values in § markers to mark payload positions, picks payload sets, and runs the attack. ' +
+        'Use it to hand off a fuzzing / enumeration / brute-force target you have identified.',
+      {
+        method: z.string(),
+        url: z.string(),
+        headers: z.record(z.string(), z.string()).optional(),
+        body: z.string().optional(),
+        name: z.string().optional().describe('Optional label'),
+      },
+      async (args) => {
+        if (typeof this.sendToIntruder !== 'function') {
+          return txt('Intruder is not available in this environment.');
+        }
+        const method = String(args.method || 'GET').toUpperCase();
+        const url = normUrl(args.url);
+        if (!url) return txt('No URL provided.');
+        this.sendToIntruder({ method, url, headers: args.headers || {}, body: args.body != null ? args.body : '', name: args.name || '' });
+        return txt(`Staged ${method} ${url} in Intruder. It has NOT been sent — the tester marks payload positions with § markers, configures payload sets, and runs the attack themselves.`);
+      }
+    );
+
+    const createCollaborator = tool(
+      'create_collaborator',
+      'Create an out-of-band (OOB) interaction payload — a unique public URL (Burp-Collaborator-style) that logs any HTTP callback it receives. ' +
+        'Use it to CONFIRM BLIND vulnerabilities without touching any third-party infrastructure: blind SSRF, blind XXE, blind XSS beacons, blind command injection, webhook/callback bugs. ' +
+        'Embed the returned URL in your payload (e.g. as an SSRF target, an XXE SYSTEM entity, or a blind-XSS beacon), trigger it, then call check_collaborator to see if the target called back. ' +
+        'A hit proves the target reached out to YOUR server — clean, in-scope evidence that the server-side fetch happened, with no need to point the payload at anyone else\'s metadata endpoint or internal host. Starts the collaborator tunnel on first use.',
+      {},
+      async () => {
+        const collab = this.collaborator;
+        if (!collab) return txt('Collaborator is not available in this environment.');
+        let st = collab.state();
+        if (!st.running) {
+          const r = await collab.start();
+          if (r && r.error) return txt('Could not start collaborator: ' + r.error);
+          st = collab.state();
+        }
+        const p = collab.generatePayload();
+        if (p.error) return txt('Could not generate payload: ' + p.error);
+        return txt(
+          `Collaborator payload created:\n  URL:  ${p.httpUrl}\n  host: ${p.host}\n  id:   ${p.id}\n\n` +
+          `Embed this URL in your payload, trigger the suspected blind/OOB path, then call check_collaborator` +
+          ` (optionally payload_id="${p.id}") to see any callbacks. A callback is proof the target fetched your URL server-side — ` +
+          `use it instead of pointing a blind payload at a third party's internal/metadata endpoint.`
+        );
+      }
+    );
+
+    const checkCollaborator = tool(
+      'check_collaborator',
+      'Check the collaborator for received out-of-band interactions (callbacks to your payload URLs). ' +
+        'Each hit means something fetched one of your create_collaborator URLs — evidence of a blind/OOB vulnerability. ' +
+        'Optionally filter by payload_id. Returns interactions newest first with method, URL, source IP and time.',
+      {
+        payload_id: z.string().optional().describe('Only interactions for this payload id (from create_collaborator)'),
+        limit: z.number().optional().describe('Max interactions to return (default 50), newest first'),
+      },
+      async (args) => {
+        const collab = this.collaborator;
+        if (!collab) return txt('Collaborator is not available in this environment.');
+        if (!collab.state().running) return txt('Collaborator is not running — call create_collaborator first.');
+        let hits = collab.list();
+        if (args.payload_id) {
+          hits = hits.filter((h) => h.payload === args.payload_id || String(h.url || '').includes(args.payload_id));
+        }
+        hits = hits.slice().reverse().slice(0, args.limit || 50);
+        if (!hits.length) {
+          return txt('No interactions yet' + (args.payload_id ? ` for payload ${args.payload_id}` : '') +
+            '. The target has not called back. Blind/OOB callbacks can lag — retry after a moment, and confirm the payload was actually accepted/stored.');
+        }
+        const lines = hits.map((h) =>
+          `#${h.id} [${new Date(h.ts).toTimeString().slice(0, 8)}] ${h.method} ${h.url} from ${h.remote || '?'}${h.payload ? ' (payload ' + h.payload + ')' : ''}`
+        );
+        return txt(`${hits.length} interaction(s), newest first:\n` + lines.join('\n') +
+          '\n\nA callback here is strong evidence the target fetched your URL server-side (blind/OOB confirmed).');
+      }
+    );
+
     this._tools = [listFlows, getFlow, searchFlows, sendReq, openInBrowser, listJsFiles,
       crawlSite, browserNavigate, browserGetLinks, browserClick, browserReadPage,
-      enumSubdomains];
+      enumSubdomains, sendToRepeater, sendToIntruder, createCollaborator, checkCollaborator];
     return this._tools;
   }
 
@@ -443,6 +558,10 @@ class Assistant {
       'mcp__proxy__browser_click',
       'mcp__proxy__browser_read_page',
       'mcp__proxy__enum_subdomains',
+      'mcp__proxy__send_to_repeater',
+      'mcp__proxy__send_to_intruder',
+      'mcp__proxy__create_collaborator',
+      'mcp__proxy__check_collaborator',
     ];
     const allowedTools = proxyTools.concat(agentMode ? AGENT_TOOLS : READ_ONLY_TOOLS);
 

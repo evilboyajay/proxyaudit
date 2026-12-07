@@ -42,6 +42,9 @@ const EVENTS = [
   'evt:plugin-changed',
   // Build: Claude agent
   'evt:assistant-event',
+  // Build agent → Repeater / Intruder staging
+  'evt:assistant-to-repeater',
+  'evt:assistant-to-intruder',
   // Chrome extension bridge
   'extension:status',
 ];

@@ -106,6 +106,13 @@ const cdpControl = new BrowserControl({
 const extensionBridge = new ExtensionBridge({ port: EXTENSION_PORT });
 assistant.browser = new BrowserRouter({ cdp: cdpControl, ext: extensionBridge });
 
+// Let the Build agent STAGE requests into the Repeater / Intruder tabs (the Burp
+// "Send to Repeater/Intruder" action — loads the request into the UI, sends
+// nothing), and mint OOB collaborator payloads to confirm blind findings.
+assistant.sendToRepeater = (spec) => { send('evt:assistant-to-repeater', spec); return { ok: true }; };
+assistant.sendToIntruder = (spec) => { send('evt:assistant-to-intruder', spec); return { ok: true }; };
+assistant.collaborator = collaborator;
+
 // Standalone LAN server that hands the CA cert to phones (no proxy required).
 const certServer = new CertServer({
   caPath: () => path.join(CA_DIR, 'certs', 'ca.pem'),

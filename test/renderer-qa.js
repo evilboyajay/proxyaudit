@@ -450,6 +450,45 @@ function goto(view) {
   fire('evt:assistant-event', { turnId: turnB, event: { type: 'done', sessionId: 'sess-B' } });
   await wait(5);
 
+  // Queue: messages typed while a turn runs wait, then go out together.
+  click($('#chatNewBtn'));
+  await wait(10);
+  setVal($('#chatInput'), 'first task');
+  click($('#chatSendBtn'));
+  await wait(10);
+  const turnQ = calls.assistantSend[calls.assistantSend.length - 1][0].turnId;
+  const sendsQ = calls.assistantSend.length;
+  setVal($('#chatInput'), 'follow up one');
+  check('queue: send button says Queue while busy with text', $('#chatSendBtn').textContent === 'Queue', 'btn=' + $('#chatSendBtn').textContent);
+  click($('#chatSendBtn'));
+  await wait(5);
+  setVal($('#chatInput'), 'follow up two');
+  click($('#chatSendBtn'));
+  await wait(5);
+  check('queue: queued messages are not sent yet', calls.assistantSend.length === sendsQ, 'sent early');
+  check('queue: both shown above input', window.document.querySelectorAll('#chatQueue .chat-queue-item').length === 2, 'queue items missing');
+  check('queue: input cleared', $('#chatInput').value === '', 'input not cleared');
+  click(window.document.querySelectorAll('#chatQueue [data-act=del]')[1]);
+  await wait(5);
+  check('queue: remove drops an item', window.document.querySelectorAll('#chatQueue .chat-queue-item').length === 1, 'not removed');
+  fire('evt:assistant-event', { turnId: turnQ, event: { type: 'done', sessionId: 'sess-Q' } });
+  await wait(250);
+  const qSend = calls.assistantSend[calls.assistantSend.length - 1][0];
+  check('queue: drained as the next turn', calls.assistantSend.length === sendsQ + 1 && qSend.message === 'follow up one', 'msg=' + (qSend && qSend.message));
+  check('queue: emptied after drain', $('#chatQueue').classList.contains('hidden'), 'queue still shown');
+  // Send now: interrupts the running turn and sends immediately.
+  setVal($('#chatInput'), 'urgent');
+  click($('#chatSendBtn'));
+  await wait(5);
+  const stopsQ = calls.assistantStop.length;
+  click(window.document.querySelector('#chatQueue [data-act=now]'));
+  await wait(20);
+  check('queue: send now stops current turn', calls.assistantStop.length === stopsQ + 1, 'not stopped');
+  check('queue: send now sends the message', calls.assistantSend[calls.assistantSend.length - 1][0].message === 'urgent', 'not sent');
+  fire('evt:assistant-event', { turnId: calls.assistantSend[calls.assistantSend.length - 1][0].turnId, event: { type: 'done' } });
+  await wait(250);
+  check('queue: idle after last turn', $('#chatSendBtn').textContent === 'Send', 'btn=' + $('#chatSendBtn').textContent);
+
   // 10) WebSocket event → list + frames
   goto('websockets');
   fire('evt:ws-open', { id: 'w1', ts: Date.now(), url: 'wss://ex.com/s', host: 'ex.com' });
