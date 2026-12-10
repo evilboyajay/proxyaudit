@@ -598,6 +598,28 @@ function goto(view) {
   fire('evt:collab-interaction', { id: 1, method: 'GET', url: '/ab12cd34ef', remote: '1.2.3.4', payload: 'ab12cd34ef', ts: Date.now(), httpVersion: '1.1', headers: {}, body: '' });
   await wait(5);
   check('collaborator: interaction row rendered', window.document.querySelectorAll('#collabBody tr').length >= 1, 'no collab rows');
+  fire('evt:collab-interaction', { id: 2, method: 'POST', url: '/other99', remote: '9.9.9.9', payload: 'other99', ts: Date.now(), httpVersion: '1.1', headers: {}, body: '' });
+  await wait(5);
+  check('collaborator: second interaction row rendered', window.document.querySelectorAll('#collabBody tr').length >= 2, 'expected 2 collab rows');
+  setVal($('#collabFilter'), 'ab12cd34ef');
+  await wait(5);
+  check('collaborator: filter narrows rows', window.document.querySelectorAll('#collabBody tr').length === 1, 'filter did not narrow to 1 row');
+  check('collaborator: filter keeps the matching row', window.document.querySelector('#collabBody tr') && window.document.querySelector('#collabBody tr').dataset.id === '1', 'wrong row survived filter');
+  check('collaborator: count shows filtered/total', $('#collabCount').textContent === '1/2', 'count not "1/2": ' + $('#collabCount').textContent);
+  setVal($('#collabFilter'), '9.9.9.9');
+  await wait(5);
+  check('collaborator: filter matches on source IP', window.document.querySelectorAll('#collabBody tr').length === 1 && window.document.querySelector('#collabBody tr').dataset.id === '2', 'IP filter failed');
+  fire('evt:collab-interaction', { id: 3, method: 'POST', url: '/beacon', remote: '5.5.5.5', payload: 'beacon', ts: Date.now(), httpVersion: '1.1', headers: { 'user-agent': 'sneaky-exfil-bot' }, body: 'secret=TOPSECRET42' });
+  await wait(5);
+  setVal($('#collabFilter'), 'topsecret42');
+  await wait(5);
+  check('collaborator: filter matches on body contents', window.document.querySelectorAll('#collabBody tr').length === 1 && window.document.querySelector('#collabBody tr').dataset.id === '3', 'body filter failed');
+  setVal($('#collabFilter'), 'sneaky-exfil-bot');
+  await wait(5);
+  check('collaborator: filter matches on header contents', window.document.querySelectorAll('#collabBody tr').length === 1 && window.document.querySelector('#collabBody tr').dataset.id === '3', 'header filter failed');
+  click($('#collabClearBtn'));
+  await wait(5);
+  check('collaborator: clear resets the filter', window.document.querySelectorAll('#collabBody tr').length === 3 && $('#collabFilter').value === '', 'clear did not reset filter');
 
   // 20) Sitemap renders from flows
   fire('evt:flow', { id: 'f1', method: 'GET', scheme: 'https', host: 'ex.com', path: '/a', url: 'https://ex.com/a', status: 200, mime: 'text/html', length: 15 });

@@ -202,6 +202,13 @@ class Collaborator extends EventEmitter {
       method: i.method,
       url: i.url,
       remote: i.remote,
+      // Headers + a bounded slice of the body so callers can filter/inspect on
+      // the message contents (not just the summary fields): the UI filters
+      // interactions restored after a restart, and the agent's check_collaborator
+      // can show what the target sent. Body is already capped at 64KB on
+      // capture; cap again here to keep this list small with many interactions.
+      headers: i.headers || {},
+      body: (i.body || '').slice(0, 16384),
     }));
   }
 
