@@ -42,6 +42,7 @@
         <button class="nav" data-group="discovery">Discovery <span class="badge" id="discCount">0</span></button>
         <button class="nav" data-group="collaborator">Collaborator <span class="badge" id="collabCount">0</span></button>
         <button class="nav" data-group="mail">Mail <span class="badge" id="mailCount">0</span></button>
+        <button class="nav" data-group="findings">Findings <span class="badge" id="findingsCount">0</span></button>
         <button class="nav" data-group="build">Build</button>
         <button class="nav" data-group="settings">Settings</button>
         <div class="nav-spacer"></div>
@@ -667,6 +668,62 @@ With Agent mode on, Claude can do this end-to-end from the Build tab: create a m
 Powered by mail.tm (free disposable email).</pre>
                 </div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- FINDINGS — aggregated agent / plugin / manual findings for triage -->
+        <section class="view" id="view-findings">
+          <div class="toolbar">
+            <select id="findingsSeverity" class="input" title="Filter by severity">
+              <option value="">All severities</option>
+              <option value="Critical">Critical</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+              <option value="Info">Info</option>
+            </select>
+            <select id="findingsStatusFilter" class="input" title="Filter by triage status">
+              <option value="">All statuses</option>
+              <option value="needs-review">Needs review</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="false-positive">False positive</option>
+            </select>
+            <input id="findingsFilter" class="input grow" placeholder="Filter by title, source, detail…" />
+            <button class="btn sm" id="findingsClearFilterBtn">Clear</button>
+            <div class="spacer"></div>
+            <button class="btn sm" id="findingsAddBtn" title="Add a finding manually">＋ Add</button>
+            <button class="btn" id="findingsClearBtn">Clear all</button>
+          </div>
+          <div class="split">
+            <div class="table-wrap">
+              <table id="findingsTable">
+                <thead>
+                  <tr>
+                    <th style="width:46px">#</th>
+                    <th style="width:88px">Severity</th>
+                    <th>Title</th>
+                    <th style="width:96px">Source</th>
+                    <th style="width:124px">Status</th>
+                    <th style="width:84px">Time</th>
+                  </tr>
+                </thead>
+                <tbody id="findingsBody"></tbody>
+              </table>
+            </div>
+            <div class="detail">
+              <div class="detail-toolbar">
+                <span id="findingsDetailMeta" class="muted">Select a finding.</span>
+                <div class="spacer"></div>
+                <button class="btn sm" id="findingsConfirmBtn" disabled title="Mark confirmed">✓ Confirm</button>
+                <button class="btn sm" id="findingsFalseBtn" disabled title="Mark false positive">✗ False positive</button>
+                <button class="btn sm" id="findingsReviewBtn" disabled title="Reset to needs-review">↺ Review</button>
+                <button class="btn sm" id="findingsRevealBtn" disabled title="Reveal the evidence flow in HTTP history">⮐ Flow</button>
+                <button class="btn sm danger" id="findingsDeleteBtn" disabled>Delete</button>
+              </div>
+              <pre class="raw" id="findingsRaw">No finding selected.
+
+Findings from the Build agent (report_finding), plugins, and manual entries collect here so you can review and triage them after an engagement — mark each confirmed or false-positive. They persist across restarts.</pre>
             </div>
           </div>
         </section>

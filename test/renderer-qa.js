@@ -55,6 +55,19 @@ const chatDb = {
       .reverse();
   },
 };
+// Stateful findings store mock (mirrors main's FindingsStore for triage tests).
+const findingsDb = new Map();
+function seedFinding(f) {
+  const rec_ = {
+    id: f.id, ts: f.ts || Date.now(), source: f.source || 'manual', origin: f.origin || '',
+    title: f.title, severity: f.severity || 'Info', detail: f.detail || '',
+    status: f.status || 'needs-review',
+    evidence: { flowId: f.flowId || null, collaboratorId: f.collaboratorId || null, request: f.request || '' },
+  };
+  findingsDb.set(rec_.id, rec_);
+  return rec_;
+}
+
 const api = {
   startProxy: rec('startProxy', { running: true, port: 8080, intercept: false, caPath: '/x/ca.pem' }),
   stopProxy: rec('stopProxy', { running: false, port: 8080 }),
@@ -117,6 +130,17 @@ const api = {
   mailMessage: rec('mailMessage', { id: 'm1', seq: 1, from: 'noreply@target.test', subject: 'Confirm your account', ts: Date.now(), text: 'Your code is 482913. Verify: https://target.test/verify?t=abc', html: '', links: ['https://target.test/verify?t=abc'], codes: ['482913'], verificationLink: 'https://target.test/verify?t=abc', verificationCode: '482913' }),
   mailPoll: rec('mailPoll', { ok: true, fresh: 1 }),
   mailDelete: rec('mailDelete', { ok: true }),
+  // Findings triage
+  findingsList: rec('findingsList', () => Promise.resolve([...findingsDb.values()])),
+  findingsAdd: rec('findingsAdd', (f) => Promise.resolve(seedFinding({ ...f, id: f.id || findingsDb.size + 1 }))),
+  findingsSetStatus: rec('findingsSetStatus', (id, status) => {
+    const r = findingsDb.get(Number(id));
+    if (!r) return Promise.resolve(null);
+    r.status = status;
+    return Promise.resolve({ ...r });
+  }),
+  findingsRemove: rec('findingsRemove', (id) => { findingsDb.delete(Number(id)); return Promise.resolve(true); }),
+  findingsClear: rec('findingsClear', () => { findingsDb.clear(); return Promise.resolve(true); }),
   // Export / import
   exportJson: rec('exportJson', { ok: true, count: 3 }),
   exportHar: rec('exportHar', { ok: true, count: 3 }),
@@ -632,6 +656,45 @@ function goto(view) {
   click($('#collabClearBtn'));
   await wait(5);
   check('collaborator: clear resets the filter', window.document.querySelectorAll('#collabBody tr').length === 3 && $('#collabFilter').value === '', 'clear did not reset filter');
+
+  // 19b) Findings tab: aggregate, filter/sort by severity + status, triage.
+  goto('findings');
+  await wait(5);
+  const fLow = seedFinding({ id: 201, source: 'plugin', origin: 'Security headers', title: 'Missing CSP header', severity: 'Low', detail: 'No Content-Security-Policy.', flowId: 'f1' });
+  const fHigh = seedFinding({ id: 202, source: 'agent', origin: 'Build agent', title: 'IDOR on /api/orders/{id}', severity: 'High', detail: 'Swapping id returns another user order.', flowId: 'f1' });
+  fire('evt:finding', fLow);
+  fire('evt:finding', fHigh);
+  await wait(5);
+  check('findings: rows rendered', window.document.querySelectorAll('#findingsBody tr').length === 2, 'expected 2 findings rows');
+  check('findings: sorted by severity (High first)', window.document.querySelector('#findingsBody tr') && window.document.querySelector('#findingsBody tr').dataset.id === '202', 'High finding not first');
+  check('findings: badge shows open count', $('#findingsCount').textContent === '2', 'badge not "2": ' + $('#findingsCount').textContent);
+  setVal($('#findingsSeverity'), 'Low');
+  await wait(5);
+  check('findings: severity filter narrows', window.document.querySelectorAll('#findingsBody tr').length === 1 && window.document.querySelector('#findingsBody tr').dataset.id === '201', 'severity filter failed');
+  setVal($('#findingsSeverity'), '');
+  setVal($('#findingsFilter'), 'idor');
+  await wait(5);
+  check('findings: text filter matches title', window.document.querySelectorAll('#findingsBody tr').length === 1 && window.document.querySelector('#findingsBody tr').dataset.id === '202', 'text filter failed');
+  click($('#findingsClearFilterBtn'));
+  await wait(5);
+  check('findings: clear filter restores rows', window.document.querySelectorAll('#findingsBody tr').length === 2 && $('#findingsFilter').value === '', 'clear filter failed');
+  click(window.document.querySelector('#findingsBody tr[data-id="202"]'));
+  await wait(5);
+  check('findings: selecting enables triage buttons', $('#findingsConfirmBtn').disabled === false, 'confirm button still disabled');
+  click($('#findingsConfirmBtn'));
+  await wait(5);
+  check('findings: confirm updates status pill', !!window.document.querySelector('#findingsBody tr[data-id="202"] .fs-confirmed'), 'status pill not confirmed');
+  check('findings: badge drops after confirm', $('#findingsCount').textContent === '1', 'badge not "1" after confirm: ' + $('#findingsCount').textContent);
+  setVal($('#findingsStatusFilter'), 'confirmed');
+  await wait(5);
+  check('findings: status filter narrows to confirmed', window.document.querySelectorAll('#findingsBody tr').length === 1 && window.document.querySelector('#findingsBody tr').dataset.id === '202', 'status filter failed');
+  setVal($('#findingsStatusFilter'), '');
+  await wait(5);
+  click(window.document.querySelector('#findingsBody tr[data-id="201"]'));
+  await wait(5);
+  click($('#findingsDeleteBtn'));
+  await wait(5);
+  check('findings: delete removes the row', !window.document.querySelector('#findingsBody tr[data-id="201"]') && window.document.querySelectorAll('#findingsBody tr').length === 1, 'delete did not remove row');
 
   // 20) Sitemap renders from flows
   fire('evt:flow', { id: 'f1', method: 'GET', scheme: 'https', host: 'ex.com', path: '/a', url: 'https://ex.com/a', status: 200, mime: 'text/html', length: 15 });

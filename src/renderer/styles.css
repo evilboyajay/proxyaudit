@@ -857,3 +857,22 @@ mark.ms-hit.ms-cur { background: #f59e0b; box-shadow: 0 0 0 1px #d97706; }
 .app-prompt #appPromptInput { width: 100%; margin-bottom: 14px; }
 .app-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .mail-code { font-family: var(--mono); font-weight: 700; font-size: 15px; color: var(--accent); letter-spacing: 1px; margin-right: 8px; }
+
+/* ============================== findings ============================== */
+/* Severity + triage-status pills, built from the existing palette so they
+   read consistently with the method pills and badges. */
+.sev, .fstatus {
+  display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .02em;
+  padding: 1px 8px; border-radius: 999px; border: 1px solid transparent;
+  text-transform: uppercase; white-space: nowrap;
+}
+.sev-critical { color: #fff; background: var(--red); border-color: var(--red); }
+.sev-high     { color: var(--red); background: #fbeaea; border-color: #eec4c4; }
+.sev-medium   { color: var(--yellow); background: #fdf4e3; border-color: #efdcb4; }
+.sev-low      { color: var(--accent-2); background: #e9f2fd; border-color: #c4dbf3; }
+.sev-info     { color: var(--fg-dim); background: var(--bg-3); border-color: var(--line); }
+.fstatus { text-transform: none; font-weight: 600; }
+.fs-needs-review  { color: var(--accent); background: var(--accent-soft); border-color: #f0cfa8; }
+.fs-confirmed     { color: var(--green); background: #eaf7f0; border-color: #bfe3cd; }
+.fs-false-positive { color: var(--muted); background: var(--bg-3); border-color: var(--line); }
+#findingsTable td { vertical-align: middle; }

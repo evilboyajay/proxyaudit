@@ -54,7 +54,7 @@ const GROUP_DEFAULT = {
   target: 'sitemap', proxy: 'proxy', repeater: 'repeater', intruder: 'intruder',
   sequencer: 'sequencer', decoder: 'decoder', comparer: 'comparer',
   discovery: 'discovery', collaborator: 'collaborator', mail: 'mail',
-  build: 'build', settings: 'settings',
+  findings: 'findings', build: 'build', settings: 'settings',
 };
 function groupOfView(view) {
   const sub = document.querySelector(`#subtabbar .subnav[data-view="${view}"]`);
@@ -3494,6 +3494,173 @@ function stopScan(silent) {
 $('#chatScanBtn').addEventListener('click', () => { if (scanState.running) stopScan(); else startScan(); });
 $('#orchStopBtn').addEventListener('click', () => stopScan());
 
+// ============================== findings ==========================
+// Aggregated agent / plugin / manual findings for post-engagement triage.
+// Mirrors the Collaborator tab's filter pattern; `status` is the reviewer's
+// verdict (needs-review → confirmed / false-positive) and is persisted in main.
+const findingsRows = new Map(); // id -> finding
+let findingsSelected = null;
+const SEV_RANK = { Critical: 0, High: 1, Medium: 2, Low: 3, Info: 4 };
+const STATUS_LABEL = {
+  'needs-review': 'Needs review',
+  confirmed: 'Confirmed',
+  'false-positive': 'False positive',
+};
+
+function findingsMatches(f) {
+  const sev = $('#findingsSeverity').value;
+  const st = $('#findingsStatusFilter').value;
+  const q = $('#findingsFilter').value.trim().toLowerCase();
+  if (sev && f.severity !== sev) return false;
+  if (st && f.status !== st) return false;
+  if (q) {
+    const ev = f.evidence || {};
+    const hay = `${f.title} ${f.source} ${f.origin} ${f.severity} ${f.status} ${f.detail} ${ev.flowId || ''} ${ev.collaboratorId || ''} ${ev.request || ''}`.toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  return true;
+}
+
+function renderFindingsTable() {
+  const all = [...findingsRows.values()];
+  // Badge shows the OPEN (needs-review) count — the actionable triage signal.
+  const open = all.filter((f) => f.status === 'needs-review').length;
+  const badge = $('#findingsCount');
+  if (badge) {
+    badge.textContent = open;
+    badge.classList.toggle('warn', open > 0);
+  }
+  const rows = all
+    .filter(findingsMatches)
+    .sort((a, b) => (SEV_RANK[a.severity] - SEV_RANK[b.severity]) || (b.id - a.id));
+  $('#findingsBody').innerHTML = rows
+    .map(
+      (f) =>
+        `<tr data-id="${f.id}" class="${f.id === findingsSelected ? 'selected' : ''}">` +
+        `<td class="muted">${f.id}</td>` +
+        `<td><span class="sev sev-${esc(String(f.severity).toLowerCase())}">${esc(f.severity)}</span></td>` +
+        `<td title="${esc(f.title)}">${esc(f.title)}</td>` +
+        `<td class="muted">${esc(f.source)}</td>` +
+        `<td><span class="fstatus fs-${esc(f.status)}">${esc(STATUS_LABEL[f.status] || f.status)}</span></td>` +
+        `<td class="muted">${f.ts ? new Date(f.ts).toLocaleTimeString() : ''}</td>` +
+        `</tr>`
+    )
+    .join('');
+}
+
+function renderFindingDetail() {
+  const f = findingsSelected != null ? findingsRows.get(findingsSelected) : null;
+  const on = !!f;
+  ['findingsConfirmBtn', 'findingsFalseBtn', 'findingsReviewBtn', 'findingsDeleteBtn'].forEach((id) => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = !on;
+  });
+  const revealBtn = $('#findingsRevealBtn');
+  if (revealBtn) revealBtn.disabled = !(f && f.evidence && f.evidence.flowId);
+  if (!f) {
+    $('#findingsDetailMeta').textContent = 'Select a finding.';
+    return;
+  }
+  $('#findingsDetailMeta').textContent = `#${f.id} · ${f.severity} · ${STATUS_LABEL[f.status] || f.status}`;
+  const ev = f.evidence || {};
+  const lines = [
+    f.title,
+    '',
+    `Severity: ${f.severity}`,
+    `Status:   ${STATUS_LABEL[f.status] || f.status}`,
+    `Source:   ${f.source}${f.origin ? ' (' + f.origin + ')' : ''}`,
+    `Time:     ${f.ts ? new Date(f.ts).toLocaleString() : ''}`,
+  ];
+  if (ev.flowId) lines.push(`Flow:     #${ev.flowId}`);
+  if (ev.collaboratorId) lines.push(`Collab:   ${ev.collaboratorId}`);
+  lines.push('', f.detail || '(no detail)');
+  if (ev.request) lines.push('', '--- request ---', ev.request);
+  $('#findingsRaw').textContent = lines.join('\n');
+}
+
+async function setFindingStatus(status) {
+  if (findingsSelected == null) return;
+  const f = await api.findingsSetStatus(findingsSelected, status);
+  if (f) {
+    findingsRows.set(f.id, f);
+    renderFindingsTable();
+    renderFindingDetail();
+  }
+}
+
+$('#findingsBody').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr');
+  if (!tr) return;
+  findingsSelected = Number(tr.dataset.id);
+  renderFindingsTable();
+  renderFindingDetail();
+});
+['#findingsSeverity', '#findingsStatusFilter'].forEach((sel) =>
+  $(sel).addEventListener('change', renderFindingsTable)
+);
+$('#findingsFilter').addEventListener('input', renderFindingsTable);
+$('#findingsClearFilterBtn').addEventListener('click', () => {
+  $('#findingsSeverity').value = '';
+  $('#findingsStatusFilter').value = '';
+  $('#findingsFilter').value = '';
+  renderFindingsTable();
+});
+$('#findingsConfirmBtn').addEventListener('click', () => setFindingStatus('confirmed'));
+$('#findingsFalseBtn').addEventListener('click', () => setFindingStatus('false-positive'));
+$('#findingsReviewBtn').addEventListener('click', () => setFindingStatus('needs-review'));
+$('#findingsRevealBtn').addEventListener('click', () => {
+  const f = findingsSelected != null ? findingsRows.get(findingsSelected) : null;
+  if (f && f.evidence && f.evidence.flowId) {
+    showView('proxy');
+    selectFlow(String(f.evidence.flowId)); // best-effort: no-op if flow aged out
+  }
+});
+$('#findingsDeleteBtn').addEventListener('click', async () => {
+  if (findingsSelected == null) return;
+  const id = findingsSelected;
+  if (await api.findingsRemove(id)) {
+    findingsRows.delete(id);
+    findingsSelected = null;
+    renderFindingsTable();
+    renderFindingDetail();
+  }
+});
+$('#findingsAddBtn').addEventListener('click', async () => {
+  // Electron has no window.prompt — use the in-app modal, one field at a time.
+  const title = (await appPrompt({ title: 'New finding', message: 'Finding title', placeholder: 'e.g. IDOR on GET /api/orders/{id}' }) || '').trim();
+  if (!title) return;
+  const severity = (await appPrompt({ title: 'New finding', message: 'Severity', placeholder: 'Critical / High / Medium / Low / Info', value: 'Medium' }) || 'Info').trim();
+  const detail = (await appPrompt({ title: 'New finding', message: 'Detail (optional)', placeholder: 'What it is, how it reproduces, impact' }) || '').trim();
+  const f = await api.findingsAdd({ source: 'manual', origin: 'manual', title, severity, detail });
+  if (f) {
+    findingsRows.set(f.id, f);
+    renderFindingsTable();
+  }
+});
+$('#findingsClearBtn').addEventListener('click', async () => {
+  if (!findingsRows.size) return;
+  if (!window.confirm('Clear ALL findings? This cannot be undone.')) return;
+  await api.findingsClear();
+  findingsRows.clear();
+  findingsSelected = null;
+  renderFindingsTable();
+  renderFindingDetail();
+});
+api.on('evt:finding', (f) => {
+  findingsRows.set(f.id, f);
+  renderFindingsTable();
+});
+api.on('evt:finding-changed', async () => {
+  // A status change / removal / clear happened in main (possibly from another
+  // window or the agent) — reload the authoritative list.
+  const list = (await api.findingsList()) || [];
+  findingsRows.clear();
+  for (const f of list) findingsRows.set(f.id, f);
+  if (findingsSelected != null && !findingsRows.has(findingsSelected)) findingsSelected = null;
+  renderFindingsTable();
+  renderFindingDetail();
+});
+
 // ========================= keyboard shortcuts =====================
 // Burp-style, data-driven and user-remappable (Settings → Keyboard shortcuts).
 // 'mod' matches ⌘ on macOS / Ctrl elsewhere.
@@ -3725,6 +3892,10 @@ window.addEventListener('keydown', async (e) => {
   const prevInteractions = await api.collabList();
   prevInteractions.forEach((r) => collabRows.set(r.id, r));
   renderCollabTable();
+
+  const prevFindings = (await api.findingsList()) || [];
+  prevFindings.forEach((f) => findingsRows.set(f.id, f));
+  renderFindingsTable();
 
   // Build tab: show the agent's workspace path.
   const ws = await api.assistantWorkspace();
