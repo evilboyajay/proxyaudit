@@ -30,6 +30,7 @@ const { Discovery } = require('./discovery');
 const { Scope } = require('./scope');
 const { MatchReplace } = require('./matchreplace');
 const { Collaborator } = require('./collaborator');
+const { Mail } = require('./mail');
 const exporter = require('./exporter');
 const auth = require('./auth');
 const { PluginHost } = require('./plugins');
@@ -56,6 +57,7 @@ const discovery = new Discovery();
 const scope = new Scope(); // persists to ~/.proxyaudit/scope.json
 const matchReplace = new MatchReplace({ dir: CA_DIR });
 const collaborator = new Collaborator();
+const mail = new Mail(); // disposable mailboxes (mail.tm) for account-signup testing
 const pluginHost = new PluginHost();
 const assistant = new Assistant({ store, workspace: path.join(CA_DIR, 'workspace') });
 const chatStore = new ChatStore(); // persists to ~/.proxyaudit/chats
@@ -112,6 +114,9 @@ assistant.browser = new BrowserRouter({ cdp: cdpControl, ext: extensionBridge })
 assistant.sendToRepeater = (spec) => { send('evt:assistant-to-repeater', spec); return { ok: true }; };
 assistant.sendToIntruder = (spec) => { send('evt:assistant-to-intruder', spec); return { ok: true }; };
 assistant.collaborator = collaborator;
+// Give the Build agent disposable mailboxes so it can register accounts on an
+// authorized target and read back verification/confirmation emails autonomously.
+assistant.mail = mail;
 
 // Standalone LAN server that hands the CA cert to phones (no proxy required).
 const certServer = new CertServer({
@@ -247,6 +252,11 @@ function wireFeatureEvents() {
   collaborator.on('interaction', (rec) => send('evt:collab-interaction', rec));
   collaborator.on('status', (s) => send('evt:collab-status', s));
   collaborator.on('error', (m) => send('evt:error', m));
+
+  mail.on('account', (a) => send('evt:mail-account', a));
+  mail.on('message', (m) => send('evt:mail-message', m));
+  mail.on('status', (s) => send('evt:mail-status', s));
+  mail.on('error', (m) => send('evt:error', m));
 
   pluginHost.on('log', (l) => send('evt:plugin-log', l));
   pluginHost.on('finding', (f) => send('evt:plugin-finding', f));
@@ -450,6 +460,21 @@ function registerIpc() {
   ipcMain.handle('collab:generate', async () => collaborator.generatePayload());
   ipcMain.handle('collab:list', async () => collaborator.list());
   ipcMain.handle('collab:get', async (_e, id) => collaborator.getInteraction(id));
+
+  // ------------------------------- Mail --------------------------------
+  ipcMain.handle('mail:status', async () => mail.state());
+  ipcMain.handle('mail:create', async (_e, opts) => {
+    try { return await mail.createAccount(opts || {}); }
+    catch (e) { return { error: e.message || String(e) }; }
+  });
+  ipcMain.handle('mail:accounts', async () => mail.listAccounts());
+  ipcMain.handle('mail:messages', async (_e, accountId) => mail.getMessages(accountId));
+  ipcMain.handle('mail:message', async (_e, { accountId, messageId }) => mail.getMessage(accountId, messageId));
+  ipcMain.handle('mail:poll', async (_e, accountId) => {
+    try { return { ok: true, fresh: (await mail.poll(accountId)).length }; }
+    catch (e) { return { error: e.message || String(e) }; }
+  });
+  ipcMain.handle('mail:delete', async (_e, accountId) => mail.deleteAccount(accountId));
 
   // ------------------------- Export / import ---------------------------
   ipcMain.handle('export:json', async () => {
@@ -731,6 +756,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (engine) engine.stop();
   if (collaborator) collaborator.stop();
+  if (mail) mail.stop();
   wsRepeater.closeAll();
   if (process.platform !== 'darwin') app.quit();
 });

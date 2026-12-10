@@ -41,6 +41,7 @@
         <button class="nav" data-group="comparer">Comparer</button>
         <button class="nav" data-group="discovery">Discovery <span class="badge" id="discCount">0</span></button>
         <button class="nav" data-group="collaborator">Collaborator <span class="badge" id="collabCount">0</span></button>
+        <button class="nav" data-group="mail">Mail <span class="badge" id="mailCount">0</span></button>
         <button class="nav" data-group="build">Build</button>
         <button class="nav" data-group="settings">Settings</button>
         <div class="nav-spacer"></div>
@@ -624,6 +625,52 @@ Requires cloudflared:  brew install cloudflared</pre>
           </div>
         </section>
 
+        <!-- MAIL — disposable mailboxes (mail.tm) for signup/verification testing -->
+        <section class="view" id="view-mail">
+          <div class="toolbar">
+            <button class="btn primary" id="mailNewBtn">＋ New mailbox</button>
+            <button class="btn sm" id="mailCopyBtn" disabled title="Copy selected mailbox address">📋 Copy address</button>
+            <button class="btn sm" id="mailRefreshBtn" disabled title="Check the selected mailbox now">↻ Refresh</button>
+            <button class="btn" id="mailDeleteBtn" disabled>Delete mailbox</button>
+            <div class="spacer"></div>
+            <span id="mailStatusText" class="muted">No mailboxes yet.</span>
+          </div>
+          <div class="mail-layout">
+            <aside class="mail-accounts">
+              <div class="mail-accounts-head muted">Mailboxes</div>
+              <div id="mailAccounts" class="mail-accounts-list"></div>
+            </aside>
+            <div class="split mail-split">
+              <div class="table-wrap">
+                <table id="mailTable">
+                  <thead>
+                    <tr>
+                      <th style="width:48px">#</th>
+                      <th style="width:210px">From</th>
+                      <th>Subject</th>
+                      <th style="width:60px">Links</th>
+                      <th style="width:92px">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mailBody"></tbody>
+                </table>
+              </div>
+              <div class="detail">
+                <div class="detail-toolbar">
+                  <span id="mailDetailMeta" class="muted">Select a message.</span>
+                </div>
+                <div id="mailMsgView" class="mail-msg-view">
+                  <pre class="raw" id="mailRaw">Create a mailbox, use its address to register on a site you're authorized to test, then its confirmation / verification / password-reset emails show up here.
+
+With Agent mode on, Claude can do this end-to-end from the Build tab: create a mailbox, sign up on the target, read the verification email, and click the link — then audit the authenticated account.
+
+Powered by mail.tm (free disposable email).</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- BUILD — Claude agent for security research -->
         <section class="view" id="view-build">
           <div class="build-wrap">
@@ -640,6 +687,7 @@ Requires cloudflared:  brew install cloudflared</pre>
                 </label>
                 <button class="btn sm" id="chatAuditAllBtn" title="Autonomously enumerate and audit ALL captured traffic">🔍 Audit all traffic</button>
                 <button class="btn sm" id="chatSubdomainsBtn" title="Enumerate a domain's subdomains (Sublist3r-style, via CT logs) and audit them all">🌐 Subdomains</button>
+                <button class="btn sm" id="chatScanBtn" title="Run a continuous supervisor→coordinator→auditor→verifier scan that keeps hunting &amp; confirming vulns as new traffic is captured">🛰 Continuous scan</button>
                 <button class="btn sm" id="chatExtChip" title="Use your own Chrome as the agent's browser via the ProxyAudit extension">🧩 Extension: <span id="chatExtState">checking…</span></button>
                 <span class="muted" id="chatWorkspace"></span>
                 <div class="spacer"></div>
@@ -650,6 +698,33 @@ Requires cloudflared:  brew install cloudflared</pre>
                 <span id="chatGoalText" class="goal-text"></span>
                 <div class="spacer"></div>
                 <button class="btn sm" id="chatGoalClear">Clear goal</button>
+              </div>
+              <div id="orchPanel" class="orch-panel hidden">
+                <div class="orch-head">
+                  <span class="orch-title">🛰 Continuous scan</span>
+                  <span id="orchStatus" class="orch-state muted">idle</span>
+                  <div class="spacer"></div>
+                  <span id="orchStats" class="muted"></span>
+                  <button class="btn sm" id="orchStopBtn">Stop scan</button>
+                </div>
+                <div class="orch-grid">
+                  <div class="orch-pane" data-role="supervisor">
+                    <div class="orch-pane-head">👁 Supervisor</div>
+                    <div class="orch-pane-body" id="orchSupervisor"><div class="orch-empty muted">—</div></div>
+                  </div>
+                  <div class="orch-pane" data-role="coordinator">
+                    <div class="orch-pane-head">🗂 Coordinator</div>
+                    <div class="orch-pane-body" id="orchCoordinator"><div class="orch-empty muted">—</div></div>
+                  </div>
+                  <div class="orch-pane" data-role="auditor">
+                    <div class="orch-pane-head">🔎 Auditors</div>
+                    <div class="orch-pane-body" id="orchAuditor"><div class="orch-empty muted">—</div></div>
+                  </div>
+                  <div class="orch-pane" data-role="verifier">
+                    <div class="orch-pane-head">✔ Verifier</div>
+                    <div class="orch-pane-body" id="orchVerifier"><div class="orch-empty muted">—</div></div>
+                  </div>
+                </div>
               </div>
               <div id="chatMessages" class="chat-messages">
                 <div class="chat-hello muted">

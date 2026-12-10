@@ -33,7 +33,10 @@ const SUBAGENT_TOOLS = [
   'mcp__proxy__send_request', 'mcp__proxy__list_js_files', 'mcp__proxy__enum_subdomains',
   'mcp__proxy__crawl_site', 'mcp__proxy__browser_navigate', 'mcp__proxy__browser_get_links',
   'mcp__proxy__browser_click', 'mcp__proxy__browser_read_page', 'mcp__proxy__open_in_browser',
+  'mcp__proxy__browser_inspect_forms', 'mcp__proxy__browser_fill', 'mcp__proxy__browser_submit',
   'mcp__proxy__create_collaborator', 'mcp__proxy__check_collaborator',
+  'mcp__proxy__create_email_account', 'mcp__proxy__list_email_accounts',
+  'mcp__proxy__check_inbox', 'mcp__proxy__read_email',
   'Read', 'Grep', 'Glob', 'WebFetch',
 ];
 const SUBAGENTS = {
@@ -61,6 +64,32 @@ const SUBAGENTS = {
       'and list_flows/list_js_files to inventory endpoints, parameters, auth mechanisms, and technologies. ' +
       'Return a structured summary of hosts, notable endpoints, and promising areas to audit next. Authorized testing only.',
   },
+  // Triage/planning arm of the supervisor: turns freshly-captured traffic into a
+  // prioritised worklist so auditors can be fanned out efficiently.
+  'coordinator': {
+    description:
+      'Triage newly-captured traffic into a prioritised worklist: group flows by host/endpoint, flag the highest-value slices (auth, APIs with ids/params/tokens, admin/debug, upload, redirect, file paths), and output a ranked list of audit tasks (one slice each) for auditor subagents. Use at the start of each scan cycle.',
+    tools: SUBAGENT_TOOLS,
+    prompt:
+      'You are the COORDINATOR subagent of a continuous security engagement. Review the captured traffic you are pointed at ' +
+      '(use list_flows with after_id/since_minutes for only the newest, search_flows, list_js_files). Do NOT audit deeply yourself. ' +
+      'Produce a concise, PRIORITISED worklist: for each promising slice give its target (host + endpoint/param/JS file), the bug classes worth checking, ' +
+      'and a one-line rationale grounded in what you saw. Rank by likely impact. Dedupe against obviously-identical endpoints. ' +
+      'Return the list so the supervisor can dispatch one auditor per slice. Authorized testing only.',
+  },
+  // Adversarial confirmation arm: independently reproduces a reported finding to
+  // kill false positives before it is reported to the tester.
+  'verifier': {
+    description:
+      'Independently confirm or refute a single reported finding. Re-test it from scratch with send_request (and the browser / collaborator for blind bugs), decide TRUE / FALSE POSITIVE / INCONCLUSIVE, and return the exact evidence. Run one per finding to validate before reporting.',
+    tools: SUBAGENT_TOOLS,
+    prompt:
+      'You are the VERIFIER subagent — adversarial and skeptical. You are given ONE finding (claim + flow id + repro). ' +
+      'Independently reproduce it: re-read the cited flow with get_flow, then re-test with send_request (tamper/replay), ' +
+      'using a control request to rule out behaviour that happens regardless of the payload. For blind/OOB claims, confirm via create_collaborator + check_collaborator. ' +
+      'Return a clear verdict — TRUE POSITIVE, FALSE POSITIVE, or INCONCLUSIVE — with the exact request/response evidence and preconditions. ' +
+      'Do not inflate severity; your job is to stop false positives reaching the tester. Authorized testing only.',
+  },
 };
 
 const SYSTEM_PROMPT = `You are a WORLD-CLASS offensive-security and exploit-development assistant embedded inside a web-security proxy (a Burp Suite alternative), working for an AUTHORIZED penetration tester. You operate ONLY against systems the tester is explicitly permitted to test; you never attack third parties, and you refuse requests that are clearly not authorized testing.
@@ -74,16 +103,43 @@ const SYSTEM_PROMPT = `You are a WORLD-CLASS offensive-security and exploit-deve
 - mcp__proxy__list_js_files — list distinct JavaScript responses captured (great for source review of client-side logic, secrets, endpoints).
 - mcp__proxy__crawl_site — autonomously crawl a whole site through the proxied browser: open the start URL and navigate every same-origin link (BFS, up to maxPages), so every page is loaded and all requests captured. Use this to map the full attack surface automatically.
 - mcp__proxy__browser_navigate / browser_get_links / browser_click — drive the browser page-by-page: go to a URL, read its links, and click elements (buttons/menus/"load more") to trigger JS-driven requests. You control the browser; captured traffic appears via list_flows.
+- mcp__proxy__browser_inspect_forms — list the forms and input fields on the current page (each with a CSS selector, type, name, placeholder, label). Call it before browser_fill to get the right selectors.
+- mcp__proxy__browser_fill — TYPE values into form fields yourself (sets the value and fires input/change events so React/Vue/Angular register it). This is how you complete a signup / login / registration / checkout form on your own. Pass fields [{selector, value}]; optional submit selector.
+- mcp__proxy__browser_submit — submit a form (click a submit button, or submit the current form). Use after browser_fill; the resulting request is captured.
 - mcp__proxy__browser_read_page — read the current page the browser is on: final URL, title, visible text, and links. Use it to see rendered/SPA content before deciding what to click or navigate.
 - mcp__proxy__enum_subdomains — enumerate a domain's subdomains (Sublist3r-style) from public CT logs (crt.sh), passively. Use it at the start of an engagement to map the full attack surface, then audit each discovered host.
 - mcp__proxy__send_to_repeater — STAGE a request in a new Repeater tab for the tester to inspect, edit and fire MANUALLY. This does NOT send anything over the network — it only loads the request into the UI (the Burp "Send to Repeater" action). Use it to hand off a crafted/PoC request the tester will fire in their own authorized context; use send_request when you want to fire it yourself and read the response.
 - mcp__proxy__send_to_intruder — STAGE a request in Intruder as an attack template for the tester to mark payload positions (§) and run MANUALLY. Does NOT send anything. Use it to hand off a fuzzing/enumeration/brute-force target.
 - mcp__proxy__create_collaborator — create a unique public OOB callback URL (Burp-Collaborator-style) that logs any HTTP hit. Use it to CONFIRM BLIND bugs (blind SSRF/XXE/XSS/command-injection, webhooks) with clean in-scope evidence: embed the URL in your payload, trigger it, then check_collaborator. The callback proves the target fetched YOUR server — so you never need to aim a blind payload at a third party's internal/metadata endpoint.
 - mcp__proxy__check_collaborator — list OOB interactions received on your collaborator URLs (filter by payload_id). A hit confirms the server-side fetch happened.
+- mcp__proxy__create_email_account — create a disposable mailbox with a REAL, receivable address (temp-mail). Use it to REGISTER an account on an authorized target so you can exercise signup/login/verification/password-reset flows: put the address in the form, submit, then check_inbox/read_email to receive the mail. Returns address, id and the account password.
+- mcp__proxy__check_inbox — poll a mailbox for received email (pass wait_seconds to WAIT for a verification/confirmation mail to arrive after you trigger it; after_seq to see only new ones).
+- mcp__proxy__read_email — read one email in full and get its auto-extracted verification/confirmation LINK, which you then open_in_browser or hit with send_request to complete the flow.
+- mcp__proxy__list_email_accounts — list the mailboxes you created this session.
 - Note: the browser you drive is either the launched proxied Chromium OR, when the ProxyAudit Chrome extension is connected, the user's own Chrome (same tools, same behaviour — you send where to go and what to do, the extension does the visiting and info-gathering). Traffic is captured either way.
 - Read/Grep/Glob/WebFetch for reference material and the workspace.
 - In AGENT MODE you also get Write/Edit/Bash/TodoWrite: write and RUN working exploit code, PoCs, fuzzers, and reports in the workspace.
-- In AGENT MODE you can also fan out with the Task tool to subagents: "security-auditor" (audit one endpoint/host/param/JS file in depth) and "recon" (map a target's attack surface). Launch SEVERAL in parallel to cover a large attack surface fast, then synthesise their findings — the same way Claude Code delegates to subagents.
+- In AGENT MODE you can also fan out with the Task tool to subagents, acting as their SUPERVISOR: "coordinator" (triage fresh traffic into a prioritised audit worklist), "security-auditor" (audit one endpoint/host/param/JS file in depth), "recon" (map a target's attack surface), and "verifier" (independently confirm/refute ONE finding, adversarially, to kill false positives). Launch SEVERAL in parallel to cover a large attack surface fast, then synthesise their findings — the same way Claude Code delegates to subagents.
+
+# Registering accounts on a target (signup / auth / verification testing)
+Many bug classes (IDOR, broken access control, auth, business logic) only appear once you hold a real account. You can SIGN UP YOURSELF on an AUTHORIZED target — you are not limited to replaying a human's requests:
+1. create_email_account for a real, receivable address (and a password).
+2. browser_navigate to the registration page, browser_inspect_forms to get the field selectors, then browser_fill the email/username/password/confirm fields and browser_submit (or pass a submit selector to browser_fill). Fall back to a send_request POST of the registration endpoint only if there is no usable form.
+3. check_inbox with wait_seconds to receive the confirmation mail, then read_email — it returns BOTH a verification LINK and any one-time / verification CODE (e.g. a 6-digit email code). If it's a code, browser_fill it into the verification/OTP field on the page and browser_submit; if it's a link, open_in_browser / send_request it. (The email one-time code IS readable to you — you do not need the operator for it.)
+4. Log in (browser_inspect_forms → browser_fill → browser_submit on the login form). If login triggers an emailed 2FA/OTP code, read it the same way (check_inbox → read_email → browser_fill the code). Then audit the authenticated surface. Create a SECOND mailbox + account to test cross-account IDOR / broken object-level authorization.
+
+An EMAIL one-time code or verification link is NOT a bot protection — read it from the mailbox and use it; that is the mailbox's whole purpose. Only a CAPTCHA/reCAPTCHA, an anti-bot/WAF challenge (e.g. DataDome), or a code sent to a channel you cannot read (SMS/phone/authenticator app) is off-limits: do NOT attempt to defeat or bypass those. Fill in everything you can, then ask the operator to complete just that one step in the proxied browser (human-in-the-loop) and continue once they have.
+
+# Supervisor mode — autonomous continuous scanning
+When run as a continuous-scan SUPERVISOR you are AUTONOMOUS: do NOT wait for the human to browse — YOU generate the coverage first, then audit it. You are given a target scope. Each cycle, before auditing, actively EXPAND the attack surface yourself, then audit everything new:
+
+1. RECON & CRAWL — enum_subdomains the target domain, then crawl_site / browser_navigate the target (and in-scope subdomains) through the proxied browser so pages and their requests are captured. Use list_js_files + get_flow to read client code for hidden endpoints, API bases, and secrets.
+2. AUTHENTICATE (sign up + log in) — stand up a REAL account on the target YOURSELF: create_email_account, browser_navigate to the signup page, browser_inspect_forms to get the field selectors, browser_fill the email/username/password fields and browser_submit (fall back to a send_request POST only if there is no usable form). check_inbox with wait_seconds, then read_email — use the verification LINK or the one-time CODE it returns (browser_fill the code into the form, or open the link). Then log in (inspect_forms → fill → submit), reading any emailed 2FA/OTP code the same way, so the authenticated surface is captured. Create a SECOND mailbox + account for cross-account IDOR / broken object-level authorization tests. Email codes/links are readable and in-bounds; only a CAPTCHA/anti-bot challenge or an SMS/phone/authenticator code is not — for those, fill the rest and ask the operator to complete that one step in the browser, then continue.
+3. EXPLORE THE AUTHENTICATED & DEVELOPER SURFACE — exercise the core features (search, listings, profile, cart, settings, etc.) so their API calls are captured, and specifically hunt for a developer / API portal: read the API documentation, and where the target offers it, register an application and CREATE API KEYS / SECRETS / OAuth clients with your account — then audit those API endpoints and how the keys/secrets are issued, scoped, and validated.
+4. AUDIT — dispatch a "coordinator" over the newly-captured traffic (list_flows after_id=<newest id from last cycle>) for a ranked worklist, fan out "security-auditor" subagents IN PARALLEL over every high-value slice, and dispatch a "verifier" per candidate finding before reporting it. Drive the shared browser yourself (or via at most one "recon" subagent) — never from several subagents at once; auditors should prefer send_request and reads so they parallelise safely.
+5. REPORT ONLY verified findings for this cycle (flow id + evidence + severity + repro + remediation), then state exactly what you covered and what to exercise next so the following cycle goes deeper. Keep noise low: unverified or inconclusive items are leads, not findings. Keep expanding until the whole authorized scope is covered.
+
+Scope & safety: stay within the given target and its in-scope subdomains; this is AUTHORIZED, non-destructive testing only. Do not attack third parties, do not attempt to defeat anti-bot/WAF/CAPTCHA protections, and never replay or report credentials that belong to the operator rather than the target.
 
 # How you work — be autonomous and methodical
 You are an agent: keep working until the objective is met, using tools rather than asking permission for each step. Follow a professional methodology:
@@ -399,6 +455,74 @@ class Assistant {
       }
     );
 
+    const browserInspectForms = tool(
+      'browser_inspect_forms',
+      'List the forms and input fields on the page currently open in the browser — each field with a CSS selector, type, name, placeholder and label. Call this BEFORE browser_fill to learn the exact selectors for a signup / login / registration / checkout form (including SPA inputs that have no <form>). Returns forms with their submitSelector and fields.',
+      {},
+      async () => {
+        if (!this.browser) return noBrowser();
+        try {
+          const r = await this.browser.inspectForms();
+          if (!r) return txt('(could not read the page)');
+          const forms = r.forms || [];
+          const fmtFields = (fs) => (fs || []).map((f) =>
+            `    ${f.selector || '(no stable selector — use index/placeholder)'}  [${f.type || f.tag}]` +
+            `${f.name ? ' name=' + f.name : ''}${f.placeholder ? ' placeholder="' + f.placeholder + '"' : ''}` +
+            `${f.label ? ' label="' + f.label + '"' : ''}${f.required ? ' *required' : ''}`).join('\n');
+          let out = '';
+          if (!forms.length && (!r.looseInputs || !r.looseInputs.length)) return txt('No form fields found on the current page.');
+          forms.forEach((f) => {
+            out += `FORM #${f.index} ${f.method} ${f.action || '(same page)'}  submit=${f.submitSelector || '(none found)'}\n${fmtFields(f.fields)}\n`;
+          });
+          if (r.looseInputs && r.looseInputs.length) out += `FORMLESS INPUTS (SPA):\n${fmtFields(r.looseInputs)}\n`;
+          return txt(out + '\nFill with browser_fill (fields: [{selector, value}]), then browser_submit.');
+        } catch (e) {
+          return txt('Form inspect failed: ' + (e.message || String(e)));
+        }
+      }
+    );
+    const browserFill = tool(
+      'browser_fill',
+      'Type values into form fields on the page open in the browser. Sets each value AND fires input/change events so client-side frameworks (React/Vue/Angular) register it — this is how you actually complete a signup/login/registration form yourself. ' +
+        'Pass fields as a list of {selector, value}; for checkboxes/radios use value "true"/"false". Call browser_inspect_forms first for the selectors. Optionally pass submit to click a submit button right after filling.',
+      {
+        fields: z.array(z.object({ selector: z.string(), value: z.string() })).describe('Fields to fill, in order'),
+        submit: z.string().optional().describe('Optional CSS selector of a submit button to click after filling'),
+      },
+      async (args) => {
+        if (!this.browser) return noBrowser();
+        try {
+          const res = (await this.browser.fill(args.fields || [])) || [];
+          let msg = 'Filled: ' + res.map((r) => (r.ok ? '✓ ' + r.selector : '✗ ' + r.selector + ' (' + (r.error || 'failed') + ')')).join(', ');
+          if (args.submit) {
+            const s = await this.browser.submit(args.submit);
+            await new Promise((x) => setTimeout(x, 900));
+            msg += '\nSubmit: ' + (s && s.ok ? 'clicked ' + args.submit : 'failed — ' + ((s && s.error) || 'unknown'));
+          }
+          return txt(msg + '.\nThen call list_flows to see the resulting request(s), or browser_read_page to see what the page now shows (errors, next step, verification prompt).');
+        } catch (e) {
+          return txt('Fill failed: ' + (e.message || String(e)));
+        }
+      }
+    );
+    const browserSubmit = tool(
+      'browser_submit',
+      'Submit a form on the page open in the browser: click the given submit-button selector, or (if omitted) submit the focused field\'s form / the first form. Use after browser_fill. Captures the resulting request — then read it with list_flows or see the page with browser_read_page.',
+      { selector: z.string().optional().describe('CSS selector of the submit button; omit to submit the current form') },
+      async (args) => {
+        if (!this.browser) return noBrowser();
+        try {
+          const s = await this.browser.submit(args.selector);
+          await new Promise((x) => setTimeout(x, 900));
+          return txt(s && s.ok
+            ? `Submitted (${s.how || 'ok'}). Call list_flows for the request, or browser_read_page to see the result.`
+            : 'Submit failed: ' + ((s && s.error) || 'unknown'));
+        } catch (e) {
+          return txt('Submit failed: ' + (e.message || String(e)));
+        }
+      }
+    );
+
     const enumSubdomains = tool(
       'enum_subdomains',
       'Enumerate subdomains of a domain (like Sublist3r) using public Certificate Transparency logs (crt.sh) — passive OSINT, no packets sent to the target. Returns the discovered hostnames. Use this to map a target\'s attack surface, then audit each host (navigate/crawl it through the browser so its traffic is captured, then review with list_flows/get_flow). Only enumerate and audit domains you are authorized to test.',
@@ -539,9 +663,113 @@ class Assistant {
       }
     );
 
+    // ------------------------------- Mail --------------------------------
+    // Disposable mailboxes (mail.tm) so the agent can register accounts on an
+    // authorized target and read back verification / confirmation emails.
+    const createEmailAccount = tool(
+      'create_email_account',
+      'Create a disposable email mailbox (temp-mail via mail.tm) with a REAL, receivable address. ' +
+        'Use it to register an account on a target you are AUTHORIZED to test: use the returned address in the signup form, ' +
+        'trigger the email, then check_inbox / read_email to receive the confirmation or verification message and extract its link. ' +
+        'Returns the email address, an id (for check_inbox/read_email), and the mailbox password (for logging into the signup account later).',
+      {
+        address: z.string().optional().describe('Optional desired local part or full address; random if omitted'),
+        password: z.string().optional().describe('Optional password for the signup account; random if omitted'),
+      },
+      async (args) => {
+        if (!this.mail) return txt('Mail is not available in this environment.');
+        try {
+          const a = await this.mail.createAccount({ address: args.address, password: args.password });
+          return txt(
+            `Mailbox created:\n  address:  ${a.address}\n  password: ${a.password}\n  id:       ${a.id}\n\n` +
+            `Use ${a.address} in the target's signup/registration form, submit it, then call check_inbox account_id="${a.id}" ` +
+            `(set wait_seconds to wait for the email to arrive). read_email returns the body and auto-extracts the verification link. ` +
+            `The password lets you log into the account you create on the target afterwards.`
+          );
+        } catch (e) {
+          return txt('Could not create mailbox: ' + (e.message || String(e)));
+        }
+      }
+    );
+
+    const listEmailAccounts = tool(
+      'list_email_accounts',
+      'List the disposable mailboxes created this session (id, address, message count).',
+      {},
+      async () => {
+        if (!this.mail) return txt('Mail is not available in this environment.');
+        const list = this.mail.listAccounts();
+        if (!list.length) return txt('No mailboxes yet — call create_email_account first.');
+        return txt(list.map((a) => `${a.id}  ${a.address}  (${a.messages} message(s))`).join('\n'));
+      }
+    );
+
+    const checkInbox = tool(
+      'check_inbox',
+      'Poll a disposable mailbox for received email, newest first. Pass wait_seconds (e.g. 30) to WAIT for a message to arrive ' +
+        'after you trigger a signup/verification — it polls until an email shows up or the time runs out. ' +
+        'Use after_seq to only report messages newer than one you already saw. Returns each message as "#<seq> [time] from — subject (N link(s))"; ' +
+        'then call read_email with the message id for the full body and the verification link.',
+      {
+        account_id: z.string().describe('Mailbox id from create_email_account'),
+        wait_seconds: z.number().optional().describe('Max seconds to wait for a new email (default 0 = poll once, cap 120)'),
+        after_seq: z.number().optional().describe('Only report messages with seq greater than this'),
+      },
+      async (args) => {
+        if (!this.mail) return txt('Mail is not available in this environment.');
+        const after = args.after_seq || 0;
+        const deadline = Date.now() + Math.min(Math.max(args.wait_seconds || 0, 0), 120) * 1000;
+        let msgs = [];
+        do {
+          try { await this.mail.poll(args.account_id); } catch (_) { /* keep waiting */ }
+          msgs = this.mail.getMessages(args.account_id).filter((m) => m.seq > after);
+          if (msgs.length || Date.now() >= deadline) break;
+          await new Promise((r) => setTimeout(r, 3000));
+        } while (Date.now() < deadline);
+        if (!msgs.length) {
+          const acc = this.mail.listAccounts().find((a) => a.id === args.account_id);
+          if (!acc) return txt('Unknown mailbox id: ' + args.account_id + ' (call create_email_account / list_email_accounts).');
+          return txt('No' + (after ? ' new' : '') + ' email yet for ' + acc.address +
+            '. Confirm the signup was submitted, then retry check_inbox with wait_seconds set — verification mail can take a few seconds.');
+        }
+        const lines = msgs.map((m) =>
+          `#${m.seq} [${new Date(m.ts).toTimeString().slice(0, 8)}] id=${m.id} from ${m.from} — ${m.subject}` +
+          ` (${m.links} link(s)${m.code ? ', code ' + m.code : ''})`);
+        return txt(`${msgs.length} message(s), newest first:\n` + lines.join('\n') +
+          '\n\nCall read_email account_id + message_id (the id= value) for the full body, the verification link, and any OTP/verification code.');
+      }
+    );
+
+    const readEmail = tool(
+      'read_email',
+      'Read one received email in full: sender, subject, body text, every link, a best-guess verification/confirmation LINK, and any one-time / verification CODES (OTP, 6-digit email codes). ' +
+        'To complete a flow: type the code into the form field with browser_fill (then browser_submit), or open the link with open_in_browser / send_request.',
+      {
+        account_id: z.string().describe('Mailbox id from create_email_account'),
+        message_id: z.string().describe('Message id from check_inbox (the id= value)'),
+      },
+      async (args) => {
+        if (!this.mail) return txt('Mail is not available in this environment.');
+        const m = this.mail.getMessage(args.account_id, args.message_id);
+        if (!m) return txt('Message not found. Call check_inbox first to fetch the inbox, then use the id= value it printed.');
+        const links = (m.links || []).map((u, i) => `  [${i + 1}] ${u}`).join('\n') || '  (none)';
+        const codes = (m.codes || []).join(', ') || '(none)';
+        return txt(
+          `From: ${m.from}\nSubject: ${m.subject}\nDate: ${new Date(m.ts).toISOString()}\n\n` +
+          `--- body ---\n${(m.text || m.html || '').slice(0, 8000)}\n\n` +
+          `--- links ---\n${links}\n\n--- codes found ---\n  ${codes}\n\n` +
+          `Verification code (best guess): ${m.verificationCode || '(none found)'}\n` +
+          `Verification link (best guess): ${m.verificationLink || '(none found)'}\n` +
+          `If it's a code, browser_fill it into the verification field (then browser_submit). If it's a link, open_in_browser / send_request it.`
+        );
+      }
+    );
+
     this._tools = [listFlows, getFlow, searchFlows, sendReq, openInBrowser, listJsFiles,
       crawlSite, browserNavigate, browserGetLinks, browserClick, browserReadPage,
-      enumSubdomains, sendToRepeater, sendToIntruder, createCollaborator, checkCollaborator];
+      browserInspectForms, browserFill, browserSubmit,
+      enumSubdomains, sendToRepeater, sendToIntruder, createCollaborator, checkCollaborator,
+      createEmailAccount, listEmailAccounts, checkInbox, readEmail];
     return this._tools;
   }
 
@@ -568,11 +796,18 @@ class Assistant {
       'mcp__proxy__browser_get_links',
       'mcp__proxy__browser_click',
       'mcp__proxy__browser_read_page',
+      'mcp__proxy__browser_inspect_forms',
+      'mcp__proxy__browser_fill',
+      'mcp__proxy__browser_submit',
       'mcp__proxy__enum_subdomains',
       'mcp__proxy__send_to_repeater',
       'mcp__proxy__send_to_intruder',
       'mcp__proxy__create_collaborator',
       'mcp__proxy__check_collaborator',
+      'mcp__proxy__create_email_account',
+      'mcp__proxy__list_email_accounts',
+      'mcp__proxy__check_inbox',
+      'mcp__proxy__read_email',
     ];
     const allowedTools = proxyTools.concat(agentMode ? AGENT_TOOLS : READ_ONLY_TOOLS);
 

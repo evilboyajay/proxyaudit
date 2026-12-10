@@ -780,3 +780,80 @@ mark.ms-hit.ms-cur { background: #f59e0b; box-shadow: 0 0 0 1px #d97706; }
 .wsr-frames .ws-frame { cursor: pointer; }
 .ws-frame .wlen { color: var(--muted); min-width: 52px; text-align: right; }
 .ws-frame.sys { background: none; color: var(--muted); font-style: italic; }
+
+/* ============================ Mail ============================ */
+.mail-layout { flex: 1; display: flex; min-height: 0; }
+.mail-accounts {
+  flex: 0 0 230px; display: flex; flex-direction: column;
+  border-right: 1px solid var(--line); background: var(--bg-2); min-height: 0;
+}
+.mail-accounts-head {
+  padding: 9px 12px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+  border-bottom: 1px solid var(--line);
+}
+.mail-accounts-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 3px; }
+.mail-accounts-empty { padding: 10px 6px; }
+.mail-account {
+  display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 8px;
+  cursor: pointer; font-size: 12px; color: var(--fg-dim); user-select: none;
+}
+.mail-account:hover { background: var(--bg-3); color: var(--fg); }
+.mail-account.active { background: var(--accent-soft); color: var(--fg); font-weight: 500; }
+.mail-account-addr { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.mail-account-badge {
+  flex: 0 0 auto; min-width: 18px; text-align: center; padding: 1px 6px; border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 600;
+}
+.mail-account-badge.empty { background: var(--bg-3); color: var(--muted); }
+.mail-split { flex: 1; min-width: 0; }
+.mail-msg-view { flex: 1; overflow: auto; padding: 12px 14px; }
+.mail-msg-head { display: flex; flex-direction: column; gap: 2px; font-size: 13px; margin-bottom: 10px; }
+.mail-verify {
+  background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 8px;
+  padding: 8px 10px; font-size: 12.5px; margin-bottom: 10px; word-break: break-all;
+}
+.mail-verify a { color: var(--accent); font-weight: 600; }
+.mail-body { max-height: 46vh; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.mail-links { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.mail-link { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.mail-link a { flex: 1; color: var(--accent-2); word-break: break-all; }
+
+/* ================= Continuous-scan orchestration ================= */
+.orch-panel {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 0;
+  border-bottom: 1px solid var(--line); background: var(--bg-2); max-height: 260px;
+}
+.orch-head {
+  display: flex; align-items: center; gap: 10px; padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.orch-title { font-weight: 600; font-size: 12.5px; }
+.orch-state { font-size: 11px; }
+.orch-state.run { color: var(--accent); }
+.orch-state.bad { color: var(--red); }
+.orch-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--line); overflow: hidden; min-height: 0;
+}
+.orch-pane { display: flex; flex-direction: column; background: var(--bg); min-height: 0; }
+.orch-pane-head {
+  padding: 6px 10px; font-size: 11px; font-weight: 600; color: var(--fg-dim);
+  border-bottom: 1px solid var(--line); background: var(--bg-2);
+}
+.orch-pane-body { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 3px; max-height: 190px; }
+.orch-empty { padding: 4px 4px; }
+.orch-item { font-size: 11.5px; line-height: 1.4; padding: 3px 6px; border-radius: 6px; background: var(--bg-2); word-break: break-word; }
+.orch-sup-line { color: var(--fg-dim); font-family: var(--mono); font-size: 11px; }
+.orch-sub.running { border-left: 2px solid var(--accent); }
+.orch-sub.completed { border-left: 2px solid var(--green); }
+.orch-sub.failed, .orch-sub.stopped { border-left: 2px solid var(--red); }
+.orch-sub-icon { font-weight: 700; margin-right: 2px; }
+.orch-sub-desc { color: var(--fg); }
+/* Continuous-scan toolbar button, lit while a scan is live. */
+#chatScanBtn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* In-app prompt dialog (Electron has no window.prompt). */
+.app-prompt .app-prompt-msg { font-size: 12.5px; line-height: 1.5; margin-bottom: 12px; }
+.app-prompt #appPromptInput { width: 100%; margin-bottom: 14px; }
+.app-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.mail-code { font-family: var(--mono); font-weight: 700; font-size: 15px; color: var(--accent); letter-spacing: 1px; margin-right: 8px; }
