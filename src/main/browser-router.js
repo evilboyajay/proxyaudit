@@ -61,8 +61,16 @@ class BrowserRouter {
         return null;
       };
       const forms = Array.from(document.querySelectorAll('form')).slice(0, ${Number(maxForms) || 12});
-      const mapFields = (root) => Array.from(root.querySelectorAll('input,select,textarea'))
+      // Collect inputs across open shadow roots too, so custom-element fields
+      // (e.g. a web component wrapping a real <input>) are discoverable.
+      const collect = (root) => {
+        let els = Array.from(root.querySelectorAll('input,select,textarea'));
+        for (const h of root.querySelectorAll('*')) if (h.shadowRoot) els = els.concat(collect(h.shadowRoot));
+        return els;
+      };
+      const mapFields = (root) => collect(root)
         .filter((el) => (el.type || '') !== 'hidden')
+        .slice(0, 40)
         .map((el) => ({
           selector: sel(el), tag: el.tagName.toLowerCase(), type: el.type || '',
           name: el.name || '', id: el.id || '', placeholder: el.placeholder || '',
@@ -85,15 +93,53 @@ class BrowserRouter {
    * Type values into fields. `fields` = [{selector, value}]. Sets the value via
    * the native setter and fires input/change/keyup so React/Vue/Angular register
    * it; checkboxes/radios get `checked` toggled instead.
+   *
+   * Shadow DOM: plain querySelector can't see inside custom elements (e.g.
+   * Etsy's `clg-text-input`, where the real <input> lives in a shadow root), and
+   * calling the input value-setter on the host throws "Illegal invocation". So
+   * we (1) resolve the selector across open shadow roots, and (2) if it lands on
+   * a wrapper/custom element, descend to the first input/textarea/select inside
+   * it. Events are dispatched with composed:true so they cross the shadow
+   * boundary to any listener on the host component.
    */
   async fill(fields) {
     const expr = `(() => {
+      const deepQuery = (selector) => {
+        const light = document.querySelector(selector);
+        if (light) return light;
+        const roots = [document];
+        while (roots.length) {
+          const root = roots.shift();
+          for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+              const hit = el.shadowRoot.querySelector(selector);
+              if (hit) return hit;
+              roots.push(el.shadowRoot);
+            }
+          }
+        }
+        return null;
+      };
+      const fillable = (el) => {
+        if (!el) return null;
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return el;
+        if (el.shadowRoot) {
+          const inner = el.shadowRoot.querySelector('input,textarea,select');
+          if (inner) return inner;
+        }
+        if (el.querySelector) {
+          const inner = el.querySelector('input,textarea,select');
+          if (inner) return inner;
+        }
+        return el;
+      };
       const setVal = (el, value) => {
         el.focus();
         const t = (el.type || '').toLowerCase();
         if (t === 'checkbox' || t === 'radio') {
           el.checked = (value === true || value === 'true' || value === 'on' || value === '1' || value === 'yes');
-          el.dispatchEvent(new Event('click', { bubbles: true }));
+          el.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
         } else if (el.tagName === 'SELECT') {
           el.value = value;
         } else {
@@ -101,15 +147,16 @@ class BrowserRouter {
           const desc = Object.getOwnPropertyDescriptor(proto, 'value');
           if (desc && desc.set) desc.set.call(el, value); else el.value = value;
         }
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true }));
       };
       const out = [];
       for (const f of ${JSON.stringify(fields || [])}) {
-        const el = document.querySelector(f.selector);
-        if (!el) { out.push({ selector: f.selector, ok: false, error: 'no element matches' }); continue; }
-        try { setVal(el, f.value); out.push({ selector: f.selector, ok: true }); }
+        const host = deepQuery(f.selector);
+        if (!host) { out.push({ selector: f.selector, ok: false, error: 'no element matches' }); continue; }
+        const el = fillable(host);
+        try { setVal(el, f.value); out.push({ selector: f.selector, ok: true, shadow: el !== host || undefined }); }
         catch (e) { out.push({ selector: f.selector, ok: false, error: String((e && e.message) || e) }); }
       }
       return out;

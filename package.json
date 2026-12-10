@@ -15,7 +15,7 @@
     "predist": "node build/sdk-binaries.js",
     "dist": "electron-builder --mac",
     "pack": "electron-builder --dir",
-    "qa": "node test/renderer-qa.js"
+    "qa": "node test/renderer-qa.js && node test/browser-fill-test.js"
   },
   "build": {
     "appId": "io.github.evilboyajay.proxyaudit",
