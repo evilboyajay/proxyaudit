@@ -35,6 +35,7 @@ const exporter = require('./exporter');
 const auth = require('./auth');
 const { PluginHost } = require('./plugins');
 const { FindingsStore } = require('./findings');
+const { PassiveScanner } = require('./scanner');
 const { Assistant } = require('./assistant');
 const { ChatStore } = require('./chatstore');
 const { BrowserControl } = require('./browsercontrol');
@@ -61,6 +62,7 @@ const collaborator = new Collaborator();
 const mail = new Mail(); // disposable mailboxes (mail.tm) for account-signup testing
 const pluginHost = new PluginHost();
 const findings = new FindingsStore(); // persists to ~/.proxyaudit/findings.json
+const scanner = new PassiveScanner(); // deterministic passive header/cookie/CORS checks
 const assistant = new Assistant({ store, workspace: path.join(CA_DIR, 'workspace') });
 const chatStore = new ChatStore(); // persists to ~/.proxyaudit/chats
 
@@ -187,6 +189,29 @@ function summaryWithScope(flow) {
   return { ...store.summary(flow), inScope: scope.inScope(flow.url) };
 }
 
+// Run the deterministic passive scanner over a completed response and record
+// any new header/cookie/CORS issues as findings. In-scope only (so it doesn't
+// flag every third-party site the browser touches) and de-duplicated per
+// host+issue inside the scanner. Toggle off with settings.passiveScan = false.
+function runPassiveScan(flow) {
+  try {
+    if (settings.passiveScan === false) return;
+    if (!scope.inScope(flow.url)) return;
+    for (const i of scanner.scan(flow)) {
+      findings.add({
+        source: 'scanner',
+        origin: 'Passive scanner',
+        title: i.title,
+        severity: i.severity,
+        detail: i.detail,
+        flowId: i.flowId,
+      });
+    }
+  } catch (_) {
+    /* scanning must never break capture */
+  }
+}
+
 function createEngine() {
   engine = new ProxyEngine({
     port: settings.port || 8080,
@@ -205,6 +230,7 @@ function createEngine() {
     store.updateFlow(flow);
     send('evt:flow-update', summaryWithScope(flow));
     pluginHost.process(flow, 'response');
+    runPassiveScan(flow);
   });
   engine.on('intercept', (flow) => {
     send('evt:intercept', flow);
@@ -668,6 +694,7 @@ function registerIpc() {
   ipcMain.handle('findings:remove', async (_e, id) => findings.remove(id));
   ipcMain.handle('findings:clear', async () => {
     findings.clear();
+    scanner.reset(); // let a fresh scan re-report passive issues
     return true;
   });
 
