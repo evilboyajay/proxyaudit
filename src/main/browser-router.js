@@ -48,6 +48,85 @@ class BrowserRouter {
     return this._active().evaluate(expression);
   }
 
+  /**
+   * List the forms + input fields on the current page, each with a CSS selector,
+   * so the agent can fill them (signup/login/etc.). Implemented via evaluate so
+   * it works on both the CDP browser and the Chrome extension.
+   */
+  async inspectForms(maxForms = 12) {
+    const expr = `(() => {
+      const sel = (el) => {
+        if (el.id) return '#' + CSS.escape(el.id);
+        if (el.name) return el.tagName.toLowerCase() + '[name=' + JSON.stringify(el.name) + ']';
+        return null;
+      };
+      const forms = Array.from(document.querySelectorAll('form')).slice(0, ${Number(maxForms) || 12});
+      const mapFields = (root) => Array.from(root.querySelectorAll('input,select,textarea'))
+        .filter((el) => (el.type || '') !== 'hidden')
+        .map((el) => ({
+          selector: sel(el), tag: el.tagName.toLowerCase(), type: el.type || '',
+          name: el.name || '', id: el.id || '', placeholder: el.placeholder || '',
+          label: ((el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || '').trim().slice(0, 60),
+          required: !!el.required,
+        }));
+      const out = forms.map((f, i) => {
+        const submit = f.querySelector('button[type=submit],input[type=submit],button:not([type])');
+        return { index: i, action: f.action || '', method: (f.getAttribute('method') || 'get').toUpperCase(),
+          submitSelector: submit ? (sel(submit) || 'form button[type=submit]') : null, fields: mapFields(f) };
+      });
+      // SPAs often render inputs with no <form>; surface those too.
+      const looseInputs = document.querySelector('form') ? [] : mapFields(document);
+      return { forms: out, looseInputs };
+    })()`;
+    return this._active().evaluate(expr);
+  }
+
+  /**
+   * Type values into fields. `fields` = [{selector, value}]. Sets the value via
+   * the native setter and fires input/change/keyup so React/Vue/Angular register
+   * it; checkboxes/radios get `checked` toggled instead.
+   */
+  async fill(fields) {
+    const expr = `(() => {
+      const setVal = (el, value) => {
+        el.focus();
+        const t = (el.type || '').toLowerCase();
+        if (t === 'checkbox' || t === 'radio') {
+          el.checked = (value === true || value === 'true' || value === 'on' || value === '1' || value === 'yes');
+          el.dispatchEvent(new Event('click', { bubbles: true }));
+        } else if (el.tagName === 'SELECT') {
+          el.value = value;
+        } else {
+          const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+      };
+      const out = [];
+      for (const f of ${JSON.stringify(fields || [])}) {
+        const el = document.querySelector(f.selector);
+        if (!el) { out.push({ selector: f.selector, ok: false, error: 'no element matches' }); continue; }
+        try { setVal(el, f.value); out.push({ selector: f.selector, ok: true }); }
+        catch (e) { out.push({ selector: f.selector, ok: false, error: String((e && e.message) || e) }); }
+      }
+      return out;
+    })()`;
+    return this._active().evaluate(expr);
+  }
+
+  /** Submit a form: click the given submit selector, else submit the focused field's form / first form. */
+  async submit(selector) {
+    const expr = `(() => {
+      ${selector
+        ? `const btn = document.querySelector(${JSON.stringify(selector)}); if (!btn) return { ok:false, error:'no submit element matches' }; btn.click(); return { ok:true, how:'click' };`
+        : `const a = document.activeElement; const f = (a && a.form) || document.querySelector('form'); if (!f) return { ok:false, error:'no form on page' }; if (f.requestSubmit) f.requestSubmit(); else f.submit(); return { ok:true, how:'form' };`}
+    })()`;
+    return this._active().evaluate(expr);
+  }
+
   async currentUrl() {
     return this._active().currentUrl();
   }

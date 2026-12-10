@@ -34,6 +34,10 @@ const EVENTS = [
   // Collaborator
   'evt:collab-interaction',
   'evt:collab-status',
+  // Mail (disposable mailboxes)
+  'evt:mail-account',
+  'evt:mail-message',
+  'evt:mail-status',
   // Claude account auth
   'evt:auth-login',
   // Build / plugins
@@ -113,6 +117,15 @@ contextBridge.exposeInMainWorld('api', {
   collabGenerate: () => ipcRenderer.invoke('collab:generate'),
   collabList: () => ipcRenderer.invoke('collab:list'),
   collabGet: (id) => ipcRenderer.invoke('collab:get', id),
+
+  // Mail (disposable mailboxes via mail.tm)
+  mailStatus: () => ipcRenderer.invoke('mail:status'),
+  mailCreate: (opts) => ipcRenderer.invoke('mail:create', opts || {}),
+  mailAccounts: () => ipcRenderer.invoke('mail:accounts'),
+  mailMessages: (accountId) => ipcRenderer.invoke('mail:messages', accountId),
+  mailMessage: (accountId, messageId) => ipcRenderer.invoke('mail:message', { accountId, messageId }),
+  mailPoll: (accountId) => ipcRenderer.invoke('mail:poll', accountId),
+  mailDelete: (accountId) => ipcRenderer.invoke('mail:delete', accountId),
 
   // Export / import
   exportJson: () => ipcRenderer.invoke('export:json'),

@@ -109,6 +109,14 @@ const api = {
   collabGenerate: rec('collabGenerate', { id: 'ab12cd34ef', httpUrl: 'https://abc.trycloudflare.com/ab12cd34ef', host: 'abc.trycloudflare.com' }),
   collabList: rec('collabList', []),
   collabGet: rec('collabGet', { id: 1, method: 'GET', url: '/ab12cd34ef', httpVersion: '1.1', headers: { host: 'abc.trycloudflare.com' }, body: '', remote: '1.2.3.4', payload: 'ab12cd34ef' }),
+  // Mail (disposable mailboxes)
+  mailStatus: rec('mailStatus', { accounts: 0, polling: false, domain: 'euploading.com' }),
+  mailCreate: rec('mailCreate', { id: 'mb1', address: 'pad1234@euploading.com', password: 'secret123' }),
+  mailAccounts: rec('mailAccounts', []),
+  mailMessages: rec('mailMessages', [{ id: 'm1', seq: 1, from: 'noreply@target.test', subject: 'Confirm your account', intro: 'Click to verify', ts: Date.now(), links: 1 }]),
+  mailMessage: rec('mailMessage', { id: 'm1', seq: 1, from: 'noreply@target.test', subject: 'Confirm your account', ts: Date.now(), text: 'Your code is 482913. Verify: https://target.test/verify?t=abc', html: '', links: ['https://target.test/verify?t=abc'], codes: ['482913'], verificationLink: 'https://target.test/verify?t=abc', verificationCode: '482913' }),
+  mailPoll: rec('mailPoll', { ok: true, fresh: 1 }),
+  mailDelete: rec('mailDelete', { ok: true }),
   // Export / import
   exportJson: rec('exportJson', { ok: true, count: 3 }),
   exportHar: rec('exportHar', { ok: true, count: 3 }),
@@ -174,6 +182,10 @@ try {
     value: { writeText: () => Promise.resolve() }, configurable: true,
   });
 } catch (_) { /* ignore */ }
+// Electron (and the app) use an in-app modal, not window.prompt. Keep confirm
+// stubbed for the mailbox-delete path.
+window.prompt = () => { throw new Error('window.prompt is not supported'); };
+window.confirm = () => true;
 
 // Load the helper scripts (transforms/diff/sitemap) exactly as index.html does.
 for (const dep of ['transforms.js', 'diff.js', 'sitemap.js', 'httpcolor.js', 'searchbar.js', 'codeeditor.js', 'msgview.js', 'targetview.js', 'httpfilter.js', 'ctxmenu.js']) {
@@ -230,7 +242,7 @@ function goto(view) {
   // 1) Navigation: each nav switches to its view
   const views = ['proxy', 'sitemap', 'intercept', 'repeater', 'intruder', 'sequencer',
     'decoder', 'comparer', 'discovery', 'scope', 'matchreplace', 'websockets',
-    'collaborator', 'build', 'settings'];
+    'collaborator', 'mail', 'build', 'settings'];
   for (const v of views) {
     goto(v);
     await wait(2);
@@ -821,6 +833,50 @@ function goto(view) {
     click(window.document.querySelector('#repeaterTabs .tab'));
     await wait(5);
     check('ws repeater: switching to an HTTP tab restores HTTP pane', !$('#repHttpPane').classList.contains('hidden') && $('#repWsPane').classList.contains('hidden'), 'panes wrong');
+  }
+
+  // ---- Mail: create mailbox, receive message, open verification link ----
+  goto('mail');
+  await wait(5);
+  click($('#mailNewBtn'));
+  await wait(10);
+  check('mail: New mailbox calls api.mailCreate', calls.mailCreate.length, 'mailCreate not called');
+  check('mail: created mailbox listed', /euploading\.com/.test($('#mailAccounts').textContent), 'account not listed: ' + $('#mailAccounts').textContent.slice(0, 60));
+  check('mail: copy/delete buttons enabled after select', !$('#mailDeleteBtn').disabled && !$('#mailCopyBtn').disabled, 'buttons still disabled');
+  fire('evt:mail-message', { accountId: 'mb1', address: 'pad1234@euploading.com', message: { id: 'm1', subject: 'Confirm your account', links: 1 } });
+  await wait(10);
+  check('mail: inbound message bumps badge', $('#mailCount').textContent === '1', 'count=' + $('#mailCount').textContent);
+  check('mail: message row rendered', /Confirm your account/.test($('#mailBody').textContent), 'no message row');
+  click(window.document.querySelector('#mailBody tr[data-id]'));
+  await wait(10);
+  check('mail: opening a message fetches it', calls.mailMessage.length, 'mailMessage not called');
+  check('mail: verification link surfaced', /target\.test\/verify/.test($('#mailMsgView').textContent), 'no verify link: ' + $('#mailMsgView').textContent.slice(0, 80));
+  check('mail: verification code surfaced', /482913/.test($('#mailMsgView').textContent), 'no code shown: ' + $('#mailMsgView').textContent.slice(0, 80));
+
+  // ---- Continuous scan: toggling the panel + auto-enabling agent mode ----
+  goto('build');
+  await wait(5);
+  if ($('#chatScanBtn')) {
+    click($('#chatScanBtn'));
+    await wait(10);
+    // Autonomous-scan target dialog (in-app modal, not window.prompt).
+    check('scan: target dialog opens (no window.prompt crash)', !!$('#appPromptInput'), 'app-prompt modal not shown');
+    if ($('#appPromptInput')) { setVal($('#appPromptInput'), 'https://demo.test'); click($('#appPromptOk')); }
+    await wait(20);
+    check('scan: panel shown on start', !$('#orchPanel').classList.contains('hidden'), 'orch panel still hidden');
+    check('scan: agent mode auto-enabled', $('#chatAgentMode').checked, 'agent mode off');
+    check('scan: first supervisor turn sent', calls.assistantSend.some((a) => /CONTINUOUS (AUTONOMOUS )?SCAN/i.test(a[0].message)), 'no scan turn');
+    check('scan: target drives the supervisor prompt', calls.assistantSend.some((a) => /demo\.test/.test(a[0].message) && /SIGN UP|create_email_account/i.test(a[0].message)), 'target/signup not in scan prompt');
+    // A subagent lifecycle event should populate the matching pane.
+    const scanTurn = calls.assistantSend.find((a) => /CONTINUOUS (AUTONOMOUS )?SCAN/i.test(a[0].message));
+    if (scanTurn) {
+      fire('evt:assistant-event', { turnId: scanTurn[0].turnId, event: { type: 'subagent', phase: 'started', taskId: 't1', toolUseId: 'tu1', subagentType: 'verifier', description: 'confirm IDOR on /users/{id}', status: 'running' } });
+      await wait(5);
+      check('scan: verifier subagent lands in its pane', /confirm IDOR/.test($('#orchVerifier').textContent), 'verifier pane: ' + $('#orchVerifier').textContent.slice(0, 60));
+    }
+    click($('#orchStopBtn'));
+    await wait(5);
+    check('scan: Stop halts the scan', /stopped/i.test($('#orchStatus').textContent), 'status=' + $('#orchStatus').textContent);
   }
 
   // ---- report ----

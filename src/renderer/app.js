@@ -53,7 +53,8 @@ const interceptQueue = []; // full flow objects held for the user
 const GROUP_DEFAULT = {
   target: 'sitemap', proxy: 'proxy', repeater: 'repeater', intruder: 'intruder',
   sequencer: 'sequencer', decoder: 'decoder', comparer: 'comparer',
-  discovery: 'discovery', collaborator: 'collaborator', build: 'build', settings: 'settings',
+  discovery: 'discovery', collaborator: 'collaborator', mail: 'mail',
+  build: 'build', settings: 'settings',
 };
 function groupOfView(view) {
   const sub = document.querySelector(`#subtabbar .subnav[data-view="${view}"]`);
@@ -1743,9 +1744,15 @@ $('#chatAuditAllBtn').addEventListener('click', () => {
 });
 
 if ($('#chatSubdomainsBtn')) {
-  $('#chatSubdomainsBtn').addEventListener('click', () => {
+  $('#chatSubdomainsBtn').addEventListener('click', async () => {
     if (runs.has(chatActiveId)) { toast('This chat is already working — open another chat'); return; }
-    const domain = (window.prompt('Enumerate subdomains for which domain? (you must be authorized to test it)') || '').trim();
+    const raw = await appPrompt({
+      title: '🌐 Enumerate subdomains',
+      message: 'Domain to enumerate (you must be authorized to test it). Discovered hosts are then crawled and audited.',
+      placeholder: 'example.com',
+      okText: 'Enumerate',
+    });
+    const domain = (raw || '').trim();
     if (!domain) return;
     sendChat(
       `Enumerate the subdomains of ${domain} with enum_subdomains, list what you find, then audit the discovered hosts: ` +
@@ -1867,6 +1874,7 @@ api.on('evt:assistant-event', ({ turnId, event }) => {
   if (!run) return;
   const active = isActive(convId);
   if (active) chatClearPending();
+  if (run.scan) orchOnEvent(event); // mirror this turn into the orchestration panel
 
   if (event.type === 'text') {
     run.turnText += event.text;
@@ -1962,6 +1970,7 @@ function finishRun(run, event) {
     turnToConv.delete(run.turnId);
     if (active) refreshSendBtn();
   }
+  if (run.scan) onScanTurnDone(run, event);
   if (active) updateGoalBar();
   chatLoadList();
 }
@@ -2082,8 +2091,12 @@ api.on('evt:cleared', () => {
   resetFlowDetail();
   renderFlowTable();
 });
+let latestFlowId = null;            // id of the most recently captured flow
+let flowArrivals = 0;               // count of new flows seen (continuous-scan gate)
 api.on('evt:flow', (summary) => {
   flows.set(summary.id, summary);
+  latestFlowId = summary.id;        // newest captured flow id (for the scan loop)
+  flowArrivals += 1;                // monotonic "new traffic" counter
   scheduleRender();
 });
 api.on('evt:flow-update', (summary) => {
@@ -3085,6 +3098,378 @@ api.on('evt:collab-interaction', (rec) => {
   renderCollabTable();
 });
 api.on('evt:collab-status', (s) => collabApplyStatus(s));
+
+// ============================== mail ==============================
+// Disposable mailboxes (mail.tm): create a receivable address, register it on
+// an authorized target, and read the confirmation/verification mail back here.
+// The Build agent can also drive this end-to-end via its own mail tools.
+const mailAccounts = new Map(); // id -> { id, address, createdAt, messages }
+let mailSelAccount = null;
+let mailSelMsg = null;
+
+function mailUpdateBadge() {
+  const n = [...mailAccounts.values()].reduce((a, m) => a + (m.messages || 0), 0);
+  $('#mailCount').textContent = n;
+}
+function mailRenderAccounts() {
+  const box = $('#mailAccounts');
+  const list = [...mailAccounts.values()].sort((a, b) => a.createdAt - b.createdAt);
+  if (!list.length) { box.innerHTML = '<div class="mail-accounts-empty muted">None yet. Click “New mailbox”.</div>'; return; }
+  box.innerHTML = list.map((a) =>
+    `<div class="mail-account${a.id === mailSelAccount ? ' active' : ''}" data-id="${esc(a.id)}" title="${esc(a.address)}">` +
+      `<span class="mail-account-addr">${esc(a.address)}</span>` +
+      `<span class="mail-account-badge${a.messages ? '' : ' empty'}">${a.messages || 0}</span>` +
+    `</div>`
+  ).join('');
+}
+function mailEnableButtons(on) {
+  $('#mailCopyBtn').disabled = !on;
+  $('#mailRefreshBtn').disabled = !on;
+  $('#mailDeleteBtn').disabled = !on;
+}
+function mailRenderTable(msgs) {
+  const body = $('#mailBody');
+  if (!msgs || !msgs.length) {
+    body.innerHTML = '<tr><td colspan="5" class="muted">No messages yet. Register this address on the target, then Refresh (the inbox also auto-polls).</td></tr>';
+    return;
+  }
+  body.innerHTML = msgs.map((m) =>
+    `<tr data-id="${esc(m.id)}" class="${m.id === mailSelMsg ? 'selected' : ''}">` +
+      `<td class="muted">${m.seq}</td>` +
+      `<td title="${esc(m.from)}">${esc(m.from)}</td>` +
+      `<td>${esc(m.subject)}</td>` +
+      `<td class="muted">${m.links || 0}</td>` +
+      `<td class="muted">${new Date(m.ts).toLocaleTimeString()}</td>` +
+    `</tr>`
+  ).join('');
+}
+async function mailSelectAccount(id) {
+  mailSelAccount = id; mailSelMsg = null;
+  mailEnableButtons(!!id);
+  mailRenderAccounts();
+  const acc = mailAccounts.get(id);
+  $('#mailStatusText').textContent = acc ? acc.address : (mailAccounts.size ? '' : 'No mailboxes yet.');
+  mailRenderTable(id ? await api.mailMessages(id) : []);
+  $('#mailDetailMeta').textContent = 'Select a message.';
+}
+async function mailOpenMessage(msgId) {
+  if (!mailSelAccount) return;
+  mailSelMsg = msgId;
+  mailRenderTable(await api.mailMessages(mailSelAccount));
+  const m = await api.mailMessage(mailSelAccount, msgId);
+  if (!m) return;
+  $('#mailDetailMeta').textContent = `${m.from} · ${m.subject}`;
+  const linksHtml = (m.links || []).map((u) =>
+    `<div class="mail-link"><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>` +
+    `<button class="btn sm mail-link-copy" data-url="${esc(u)}">Copy</button></div>`).join('');
+  const bodyText = (m.text || m.html || '').trim();
+  $('#mailMsgView').innerHTML =
+    `<div class="mail-msg-head"><div><b>From:</b> ${esc(m.from)}</div><div><b>Subject:</b> ${esc(m.subject)}</div>` +
+      `<div class="muted">${new Date(m.ts).toLocaleString()}</div></div>` +
+    (m.verificationCode
+      ? `<div class="mail-verify">🔢 Verification code: <code class="mail-code">${esc(m.verificationCode)}</code>` +
+        `<button class="btn sm mail-link-copy" data-url="${esc(m.verificationCode)}">Copy</button></div>`
+      : '') +
+    (m.verificationLink
+      ? `<div class="mail-verify">🔑 Verification link: <a href="${esc(m.verificationLink)}" target="_blank" rel="noopener noreferrer">${esc(m.verificationLink)}</a></div>`
+      : '') +
+    `<pre class="raw mail-body">${esc(bodyText) || '(empty body)'}</pre>` +
+    (linksHtml ? `<div class="mail-links"><div class="muted">Links in this email</div>${linksHtml}</div>` : '');
+}
+$('#mailNewBtn').addEventListener('click', async () => {
+  $('#mailStatusText').textContent = 'Creating mailbox…';
+  const r = await api.mailCreate();
+  if (!r || r.error) { toast('⚠ ' + ((r && r.error) || 'could not create mailbox')); $('#mailStatusText').textContent = (r && r.error) || 'Failed.'; return; }
+  mailAccounts.set(r.id, { id: r.id, address: r.address, createdAt: Date.now(), messages: 0 });
+  mailUpdateBadge();
+  await mailSelectAccount(r.id);
+  try { await navigator.clipboard.writeText(r.address); toast('Mailbox ready — address copied: ' + r.address); }
+  catch (_) { toast('Mailbox ready: ' + r.address); }
+});
+$('#mailCopyBtn').addEventListener('click', async () => {
+  const acc = mailAccounts.get(mailSelAccount);
+  if (!acc) return;
+  try { await navigator.clipboard.writeText(acc.address); toast('Address copied'); }
+  catch (_) { toast('⚠ Could not copy'); }
+});
+$('#mailRefreshBtn').addEventListener('click', async () => {
+  if (!mailSelAccount) return;
+  const btn = $('#mailRefreshBtn'); btn.disabled = true;
+  try { await api.mailPoll(mailSelAccount); mailRenderTable(await api.mailMessages(mailSelAccount)); }
+  finally { btn.disabled = false; }
+});
+$('#mailDeleteBtn').addEventListener('click', async () => {
+  if (!mailSelAccount) return;
+  if (!window.confirm('Delete this mailbox? Received mail will be lost.')) return;
+  const id = mailSelAccount;
+  await api.mailDelete(id);
+  mailAccounts.delete(id);
+  mailSelAccount = null; mailSelMsg = null;
+  mailUpdateBadge(); mailRenderAccounts(); mailEnableButtons(false); mailRenderTable([]);
+  $('#mailDetailMeta').textContent = 'Select a message.';
+  $('#mailStatusText').textContent = mailAccounts.size ? '' : 'No mailboxes yet.';
+});
+$('#mailAccounts').addEventListener('click', (e) => {
+  const el = e.target.closest('.mail-account');
+  if (el) mailSelectAccount(el.dataset.id);
+});
+$('#mailBody').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-id]');
+  if (tr) mailOpenMessage(tr.dataset.id);
+});
+$('#mailMsgView').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.mail-link-copy');
+  if (!btn) return;
+  try { await navigator.clipboard.writeText(btn.dataset.url); toast('Link copied'); } catch (_) {}
+});
+api.on('evt:mail-account', (a) => {
+  if (!a) return;
+  const ex = mailAccounts.get(a.id) || {};
+  mailAccounts.set(a.id, { id: a.id, address: a.address, createdAt: a.createdAt || ex.createdAt || Date.now(), messages: a.messages || ex.messages || 0 });
+  mailUpdateBadge(); mailRenderAccounts();
+});
+api.on('evt:mail-message', ({ accountId, address }) => {
+  const acc = mailAccounts.get(accountId);
+  if (acc) acc.messages = (acc.messages || 0) + 1;
+  mailUpdateBadge(); mailRenderAccounts();
+  if (accountId === mailSelAccount) api.mailMessages(accountId).then(mailRenderTable);
+  else toast('📬 New mail for ' + (address || 'a mailbox'));
+});
+(async () => {
+  try {
+    const list = await api.mailAccounts();
+    for (const a of list || []) mailAccounts.set(a.id, { id: a.id, address: a.address, createdAt: a.createdAt, messages: a.messages || 0 });
+    mailUpdateBadge(); mailRenderAccounts();
+  } catch (_) { /* mail unavailable */ }
+})();
+
+// =================== continuous-scan orchestration ===================
+// A SUPERVISOR agent runs in the current chat; each cycle it dispatches a
+// coordinator (triage), auditor subagents (in parallel), and a verifier per
+// candidate finding, over only the newly-captured traffic. The panel shows
+// each role live — a "tmux"-style view of the fan-out.
+const SCAN_INTERVAL_MS = 15000; // minimum gap between cycles
+const SCAN_MAX_CYCLES = 200;
+const scanState = { running: false, convId: null, cycle: 0, cycleStartId: null, startArrivals: 0, timer: null, findings: 0, target: '' };
+const orchSub = new Map(); // taskId -> { role, el, type, desc, status, lastTool, toolUses, toolUseId }
+
+function orchPaneFor(type) {
+  const t = String(type || '').toLowerCase();
+  if (t.includes('coordinator')) return 'orchCoordinator';
+  if (t.includes('verifier')) return 'orchVerifier';
+  return 'orchAuditor'; // security-auditor, recon, anything else
+}
+function orchClearEmpty(paneId) {
+  const empty = $('#' + paneId) && $('#' + paneId).querySelector('.orch-empty');
+  if (empty) empty.remove();
+}
+function orchReset() {
+  for (const id of ['orchSupervisor', 'orchCoordinator', 'orchAuditor', 'orchVerifier']) {
+    const el = $('#' + id); if (el) el.innerHTML = '<div class="orch-empty muted">—</div>';
+  }
+  orchSub.clear();
+}
+function orchSetStatus(text, cls) {
+  const el = $('#orchStatus'); if (!el) return;
+  el.textContent = text;
+  el.className = 'orch-state ' + (cls || 'muted');
+}
+function orchUpdateStats() {
+  const subs = [...orchSub.values()];
+  const running = subs.filter((s) => s.status === 'running').length;
+  const done = subs.filter((s) => s.status !== 'running').length;
+  $('#orchStats').textContent = `cycle ${scanState.cycle} · ${running} running · ${done} done` +
+    (scanState.findings ? ` · ~${scanState.findings} findings` : '');
+}
+function orchSupervisorLine(text) {
+  const pane = $('#orchSupervisor'); if (!pane) return;
+  orchClearEmpty('orchSupervisor');
+  let line = pane.querySelector('.orch-sup-line');
+  if (!line) { line = document.createElement('div'); line.className = 'orch-item orch-sup-line'; pane.appendChild(line); }
+  line.textContent = text;
+}
+function orchRenderSub(s) {
+  if (!s.el || !s.el.isConnected) return;
+  const icon = s.status === 'running' ? '◐' : s.status === 'completed' ? '✓' : s.status === 'failed' ? '✗' : '■';
+  s.el.className = 'orch-item orch-sub ' + s.status;
+  s.el.innerHTML = `<span class="orch-sub-icon">${icon}</span> <span class="orch-sub-desc">${esc(s.desc || s.type || 'subagent')}</span>` +
+    (s.status === 'running' && s.lastTool ? `<span class="muted"> · ${esc(s.lastTool.replace(/^mcp__proxy__/, ''))}</span>` : '') +
+    (s.toolUses ? `<span class="muted"> · ${s.toolUses} tools</span>` : '');
+}
+function orchOnEvent(event) {
+  if (event.type === 'subagent') {
+    let s = orchSub.get(event.taskId);
+    const paneId = orchPaneFor(event.subagentType);
+    if (!s) {
+      orchClearEmpty(paneId);
+      s = { role: paneId, type: event.subagentType, desc: event.description, status: 'running', lastTool: '', toolUses: 0, toolUseId: event.toolUseId };
+      s.el = document.createElement('div');
+      $('#' + paneId).appendChild(s.el);
+      orchSub.set(event.taskId, s);
+    }
+    if (event.subagentType) s.type = event.subagentType;
+    if (event.description) s.desc = event.description;
+    if (event.toolUseId) s.toolUseId = event.toolUseId;
+    if (event.usage && event.usage.tool_uses) s.toolUses = event.usage.tool_uses;
+    if (event.lastTool) s.lastTool = event.lastTool;
+    if (event.phase === 'notification') s.status = event.status || 'completed';
+    orchRenderSub(s);
+  } else if (event.parent) {
+    for (const s of orchSub.values()) {
+      if (s.toolUseId === event.parent) {
+        if (event.type === 'tool_use') { s.toolUses += 1; s.lastTool = event.name || s.lastTool; orchRenderSub(s); }
+        break;
+      }
+    }
+  } else if (event.type === 'tool_use') {
+    if (event.name !== 'Task') orchSupervisorLine('⚙ ' + String(event.name || '').replace(/^mcp__proxy__/, ''));
+  } else if (event.type === 'text' && event.text && event.text.trim()) {
+    orchSupervisorLine(event.text.trim().slice(-140));
+  }
+  orchUpdateStats();
+}
+
+function scanPrompt() {
+  scanState.cycle += 1;
+  const n = scanState.cycle;
+  const t = scanState.target;
+  const after = scanState.cycleStartId ? ` (list_flows after_id="${scanState.cycleStartId}" for the new traffic)` : '';
+  if (!t) {
+    // Passive mode: no target — audit whatever is already captured.
+    return `CONTINUOUS SCAN — cycle ${n} (passive). You are the SUPERVISOR of an AUTHORIZED engagement. ` +
+      `Dispatch a "coordinator" to triage the captured traffic${after} into a ranked worklist, fan out "security-auditor" subagents IN PARALLEL over every slice, ` +
+      'then a "verifier" per candidate finding. Report ONLY verified findings (flow id + evidence + severity + repro + remediation). Be concise. Authorized testing only.';
+  }
+  if (n === 1) {
+    return `CONTINUOUS AUTONOMOUS SCAN — cycle 1. You are the SUPERVISOR of a live, AUTHORIZED penetration test of: ${t}. ` +
+      'Do NOT wait for anyone to browse — YOU generate the coverage, then audit it. This cycle, in order:\n' +
+      `1. RECON: enum_subdomains for ${t}; crawl_site / browser_navigate ${t} (and in-scope subdomains) through the proxied browser so pages + requests are captured; list_js_files for hidden endpoints/secrets.\n` +
+      '2. SIGN UP & LOG IN: create_email_account, then register a real account on the target with that address by driving the browser (navigate to signup, fill & submit) or send_request; check_inbox (wait_seconds) → read_email → open the verification link to activate; then log in. Create a SECOND mailbox + account for cross-account IDOR tests.\n' +
+      '3. EXPLORE AUTH + DEVELOPER/API SURFACE: exercise core features so their API calls are captured, find any developer/API portal, READ THE API DOCS, and where offered register an app and CREATE API KEYS / SECRETS / OAuth clients — then audit those endpoints and how keys are issued/scoped/validated.\n' +
+      '4. AUDIT: dispatch a "coordinator" over the captured traffic, fan out "security-auditor" subagents IN PARALLEL over every slice, and a "verifier" per candidate finding.\n' +
+      `5. REPORT verified findings (flow id + evidence + severity + repro + remediation) and list what you covered + what to exercise next. Stay in scope (${t} and its subdomains); authorized, non-destructive testing only — do not try to defeat anti-bot/WAF/CAPTCHA, and never touch the operator's own credentials in the capture.`;
+  }
+  return `CONTINUOUS AUTONOMOUS SCAN — cycle ${n}, target ${t}. Keep EXPANDING coverage YOURSELF, then audit the new traffic — go deeper than earlier cycles. ` +
+    'Visit pages and features not yet exercised; use the account(s) you created to reach authenticated and developer/API endpoints; create/use API keys where offered; trigger flows you have not audited. ' +
+    `Then dispatch a "coordinator" over the new traffic${after}, fan out "security-auditor" subagents in parallel, and a "verifier" per candidate finding. ` +
+    'Report ONLY newly-verified findings with evidence. Avoid repeating identical requests. Stay in scope; authorized, non-destructive testing only.';
+}
+async function scanLaunch(prompt) {
+  const convId = scanState.convId || await chatEnsureActive();
+  scanState.convId = convId;
+  if (runs.has(convId)) { scanState.timer = setTimeout(() => scanLaunch(prompt), 1500); return; } // chat busy — retry
+  await api.chatAppend(convId, { role: 'user', content: prompt });
+  if (isActive(convId)) { chatAppend('goal-note muted', '🛰 scan cycle ' + scanState.cycle); scrollMessages(true); }
+  const run = makeRun(convId);
+  run.scan = true;
+  runs.set(convId, run);
+  launchTurn(run, prompt);
+  chatLoadList();
+}
+function scanCycle() {
+  if (!scanState.running) return;
+  if (scanState.cycle >= SCAN_MAX_CYCLES) { toast('Continuous scan reached its cycle limit'); stopScan(true); return; }
+  scanState.cycleStartId = latestFlowId;
+  scanState.startArrivals = flowArrivals;
+  const prompt = scanPrompt(); // increments scanState.cycle
+  orchSetStatus('cycle ' + scanState.cycle + ' running', 'run');
+  scanLaunch(prompt);
+}
+function onScanTurnDone(run, event) {
+  if (!scanState.running) return;
+  if (run.stopped) { stopScan(true); return; }          // user interrupted the scan turn
+  if (event.error) { orchSetStatus('stopped (error)', 'bad'); stopScan(true); return; }
+  const hits = (run.turnText.match(/\b(verified|true positive|confirmed vuln|confirmed finding)\b/gi) || []).length;
+  scanState.findings += hits;
+  orchUpdateStats();
+  orchSetStatus('cycle ' + scanState.cycle + ' done — next shortly', 'run');
+  // The supervisor generates its own coverage each cycle (crawl, sign up, explore
+  // the API), so we keep cycling on an interval rather than waiting for the human
+  // to browse. In passive mode (no target) we still gate on new captured traffic.
+  if (scanState.target) {
+    scanState.timer = setTimeout(scanCycle, SCAN_INTERVAL_MS);
+  } else {
+    const waitNext = () => {
+      if (!scanState.running) return;
+      if (flowArrivals > scanState.startArrivals) scanCycle();
+      else scanState.timer = setTimeout(waitNext, SCAN_INTERVAL_MS);
+    };
+    scanState.timer = setTimeout(waitNext, SCAN_INTERVAL_MS);
+  }
+}
+// Electron's renderer does NOT implement window.prompt() (it throws), so we use
+// a small in-app modal. Resolves to the entered string, or null if cancelled.
+function appPrompt({ title, message, placeholder, value, okText } = {}) {
+  return new Promise((resolve) => {
+    const ov = document.createElement('div');
+    ov.className = 'overlay';
+    ov.id = 'appPromptOverlay';
+    ov.innerHTML =
+      '<div class="overlay-card app-prompt">' +
+        `<div class="overlay-head"><span>${esc(title || '')}</span></div>` +
+        `<div class="app-prompt-msg muted">${esc(message || '').replace(/\n/g, '<br>')}</div>` +
+        '<input id="appPromptInput" class="input" />' +
+        '<div class="app-prompt-actions">' +
+          '<button class="btn" id="appPromptCancel">Cancel</button>' +
+          `<button class="btn primary" id="appPromptOk">${esc(okText || 'OK')}</button>` +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    const input = ov.querySelector('#appPromptInput');
+    input.placeholder = placeholder || '';
+    input.value = value || '';
+    let settled = false;
+    const done = (val) => { if (settled) return; settled = true; ov.remove(); resolve(val); };
+    ov.querySelector('#appPromptOk').addEventListener('click', () => done(input.value));
+    ov.querySelector('#appPromptCancel').addEventListener('click', () => done(null));
+    ov.addEventListener('mousedown', (e) => { if (e.target === ov) done(null); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); done(input.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); done(null); }
+    });
+    setTimeout(() => input.focus(), 30);
+  });
+}
+
+async function startScan() {
+  if (scanState.running) return;
+  // The scan is autonomous: it needs a target to drive the browser against
+  // (sign up, crawl, exercise the API), not just whatever is already captured.
+  const raw = await appPrompt({
+    title: '🛰 Autonomous scan',
+    message: 'Target to test (you must be AUTHORIZED). URL or domain — the agent crawls it, ' +
+      'signs up with a disposable mailbox, logs in, explores the API/developer surface, and audits everything. ' +
+      'Leave blank to only audit already-captured traffic (passive).',
+    placeholder: 'https://example.com  or  example.com',
+    okText: 'Start scan',
+  });
+  if (raw === null) return; // cancelled
+  scanState.target = raw.trim();
+  $('#chatAgentMode').checked = true; // continuous scan needs Task/subagents
+  scanState.convId = await chatEnsureActive();
+  scanState.running = true;
+  scanState.cycle = 0;
+  scanState.findings = 0;
+  orchReset();
+  orchSupervisorLine(scanState.target ? '🎯 target: ' + scanState.target : 'passive — auditing captured traffic');
+  $('#orchPanel').classList.remove('hidden');
+  $('#chatScanBtn').classList.add('active');
+  orchSetStatus('starting…', 'run');
+  toast(scanState.target ? 'Autonomous scan started on ' + scanState.target : 'Passive scan started');
+  scanCycle();
+}
+function stopScan(silent) {
+  if (!scanState.running) return;
+  scanState.running = false;
+  if (scanState.timer) { clearTimeout(scanState.timer); scanState.timer = null; }
+  const run = runs.get(scanState.convId);
+  if (run && run.scan) { try { api.assistantStop(run.turnId); } catch (_) {} }
+  $('#chatScanBtn').classList.remove('active');
+  orchSetStatus('stopped', 'muted');
+  if (!silent) toast('Continuous scan stopped');
+}
+$('#chatScanBtn').addEventListener('click', () => { if (scanState.running) stopScan(); else startScan(); });
+$('#orchStopBtn').addEventListener('click', () => stopScan());
 
 // ========================= keyboard shortcuts =====================
 // Burp-style, data-driven and user-remappable (Settings → Keyboard shortcuts).
