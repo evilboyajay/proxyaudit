@@ -631,6 +631,10 @@ function goto(view) {
   click($('#collabStartBtn'));
   await wait(10);
   check('collaborator: start calls collabStart', calls.collabStart.length >= 1, 'collabStart not called');
+  check('collaborator: start auto-mints a payload (no separate Generate)', calls.collabGenerate.length >= 1, 'collabGenerate not called on start');
+  check('collaborator: payload URL shown after start', $('#collabUrl').textContent.indexOf('trycloudflare.com') >= 0, 'collab URL not populated: ' + $('#collabUrl').textContent);
+  check('collaborator: Copy enabled after start', $('#collabCopyBtn').disabled === false, 'copy button still disabled');
+  check('collaborator: Generate button removed', !window.document.getElementById('collabGenBtn'), 'collabGenBtn still present');
   fire('evt:collab-interaction', { id: 1, method: 'GET', url: '/ab12cd34ef', remote: '1.2.3.4', payload: 'ab12cd34ef', ts: Date.now(), httpVersion: '1.1', headers: {}, body: '' });
   await wait(5);
   check('collaborator: interaction row rendered', window.document.querySelectorAll('#collabBody tr').length >= 1, 'no collab rows');
