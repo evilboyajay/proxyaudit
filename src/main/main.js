@@ -34,6 +34,7 @@ const { Mail } = require('./mail');
 const exporter = require('./exporter');
 const auth = require('./auth');
 const { PluginHost } = require('./plugins');
+const { FindingsStore } = require('./findings');
 const { Assistant } = require('./assistant');
 const { ChatStore } = require('./chatstore');
 const { BrowserControl } = require('./browsercontrol');
@@ -59,6 +60,7 @@ const matchReplace = new MatchReplace({ dir: CA_DIR });
 const collaborator = new Collaborator();
 const mail = new Mail(); // disposable mailboxes (mail.tm) for account-signup testing
 const pluginHost = new PluginHost();
+const findings = new FindingsStore(); // persists to ~/.proxyaudit/findings.json
 const assistant = new Assistant({ store, workspace: path.join(CA_DIR, 'workspace') });
 const chatStore = new ChatStore(); // persists to ~/.proxyaudit/chats
 
@@ -117,6 +119,7 @@ assistant.collaborator = collaborator;
 // Give the Build agent disposable mailboxes so it can register accounts on an
 // authorized target and read back verification/confirmation emails autonomously.
 assistant.mail = mail;
+assistant.findings = findings; // report_finding / list_findings tools
 
 // Standalone LAN server that hands the CA cert to phones (no proxy required).
 const certServer = new CertServer({
@@ -259,8 +262,23 @@ function wireFeatureEvents() {
   mail.on('error', (m) => send('evt:error', m));
 
   pluginHost.on('log', (l) => send('evt:plugin-log', l));
-  pluginHost.on('finding', (f) => send('evt:plugin-finding', f));
+  pluginHost.on('finding', (f) => {
+    send('evt:plugin-finding', f);
+    // Mirror plugin findings into the aggregated, persistent Findings store so
+    // they show up in the Findings tab for triage alongside agent findings.
+    findings.add({
+      source: 'plugin',
+      origin: f.plugin || 'plugin',
+      title: f.title,
+      severity: f.severity,
+      detail: f.detail,
+      flowId: f.flowId,
+    });
+  });
   pluginHost.on('changed', () => send('evt:plugin-changed'));
+
+  findings.on('finding', (f) => send('evt:finding', f));
+  findings.on('changed', () => send('evt:finding-changed'));
 }
 
 function createWindow() {
@@ -640,6 +658,16 @@ function registerIpc() {
   ipcMain.handle('plugins:findings', async () => pluginHost.listFindings());
   ipcMain.handle('plugins:clearFindings', async () => {
     pluginHost.clearFindings();
+    return true;
+  });
+
+  // --------------------------- Findings triage ------------------------
+  ipcMain.handle('findings:list', async () => findings.list());
+  ipcMain.handle('findings:add', async (_e, f) => findings.add(f || {}));
+  ipcMain.handle('findings:setStatus', async (_e, { id, status }) => findings.setStatus(id, status));
+  ipcMain.handle('findings:remove', async (_e, id) => findings.remove(id));
+  ipcMain.handle('findings:clear', async () => {
+    findings.clear();
     return true;
   });
 

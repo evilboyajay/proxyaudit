@@ -44,6 +44,9 @@ const EVENTS = [
   'evt:plugin-log',
   'evt:plugin-finding',
   'evt:plugin-changed',
+  // Findings triage
+  'evt:finding',
+  'evt:finding-changed',
   // Build: Claude agent
   'evt:assistant-event',
   // Build agent → Repeater / Intruder staging
@@ -162,6 +165,13 @@ contextBridge.exposeInMainWorld('api', {
   pluginRun: (code) => ipcRenderer.invoke('plugins:run', { code }),
   pluginFindings: () => ipcRenderer.invoke('plugins:findings'),
   pluginClearFindings: () => ipcRenderer.invoke('plugins:clearFindings'),
+
+  // Findings triage
+  findingsList: () => ipcRenderer.invoke('findings:list'),
+  findingsAdd: (f) => ipcRenderer.invoke('findings:add', f),
+  findingsSetStatus: (id, status) => ipcRenderer.invoke('findings:setStatus', { id, status }),
+  findingsRemove: (id) => ipcRenderer.invoke('findings:remove', id),
+  findingsClear: () => ipcRenderer.invoke('findings:clear'),
 
   // Build: Claude agent
   assistantSend: (opts) => ipcRenderer.invoke('assistant:send', opts),

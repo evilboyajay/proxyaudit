@@ -116,6 +116,7 @@ const SYSTEM_PROMPT = `You are a WORLD-CLASS offensive-security and exploit-deve
 - mcp__proxy__check_inbox — poll a mailbox for received email (pass wait_seconds to WAIT for a verification/confirmation mail to arrive after you trigger it; after_seq to see only new ones).
 - mcp__proxy__read_email — read one email in full and get its auto-extracted verification/confirmation LINK, which you then open_in_browser or hit with send_request to complete the flow.
 - mcp__proxy__list_email_accounts — list the mailboxes you created this session.
+- mcp__proxy__report_finding — record a concrete finding (title, severity, detail, evidence) in the tester's Findings tab so it persists for triage. Call it for EACH issue you find, in addition to your written answer; set confirmed=true only when you have actually verified it. mcp__proxy__list_findings reviews what has been recorded.
 - Note: the browser you drive is either the launched proxied Chromium OR, when the ProxyAudit Chrome extension is connected, the user's own Chrome (same tools, same behaviour — you send where to go and what to do, the extension does the visiting and info-gathering). Traffic is captured either way.
 - Read/Grep/Glob/WebFetch for reference material and the workspace.
 - In AGENT MODE you also get Write/Edit/Bash/TodoWrite: write and RUN working exploit code, PoCs, fuzzers, and reports in the workspace.
@@ -149,6 +150,7 @@ You are an agent: keep working until the objective is met, using tools rather th
    - For BLIND / out-of-band bugs (blind SSRF, XXE, blind XSS, callbacks), confirm with your OWN infrastructure: create_collaborator → embed the URL → trigger → check_collaborator. A callback to your collaborator is clean, in-scope proof the server-side fetch happened — so you never need to point a blind payload at a third party's internal or cloud-metadata endpoint to demonstrate reachability.
    - When firing a request yourself would reach a system the tester has not confirmed is in scope (e.g. a third-party backend), don't just refuse: build the exact request and send_to_repeater (or send_to_intruder) so the tester can fire it in their own authorized context. Staging to Repeater/Intruder transmits nothing — it only loads the request into the UI for the human to review and run.
 4. VERIFY — confirm the finding reproduces and distinguish true positives from noise. Note preconditions.
+5. RECORD — for every concrete issue, call report_finding (title, severity, detail, and evidence: flow_id and/or collaborator_id) so it is captured in the tester's Findings tab for triage, not just left in chat. Set confirmed=true only for issues you actually verified; leave candidates as needs-review.
 
 # Auditing ALL traffic on your own
 When asked to audit/sweep everything: call list_flows to get the full inventory, then systematically get_flow the interesting ones (auth endpoints, APIs, anything with ids/params/tokens, admin/debug paths), search_flows for telltale strings (error, stack, token, password, key, admin, sql, debug), and list_js_files for client-side review. Don't stop after one or two flows — cover the surface, then report prioritized findings.
@@ -765,11 +767,70 @@ class Assistant {
       }
     );
 
+    // ----------------------------- Findings -----------------------------
+    // Structured capture of what the agent found, so results survive the chat
+    // transcript and land in the reviewer's Findings tab for triage. Kept
+    // deliberately light so it never constrains the agent's free-form reporting:
+    // the agent still writes its prose answer; report_finding is an ADDITIONAL
+    // call per concrete issue.
+    const reportFinding = tool(
+      'report_finding',
+      'Record a security finding in the shared Findings tab so the tester can review and triage it later (it persists across restarts). ' +
+        'Call this for EACH concrete issue you find or confirm — in ADDITION to your normal written answer, not instead of it. ' +
+        'Cite evidence: pass flow_id (from list_flows/get_flow) and/or collaborator_id (from check_collaborator) and a short request snippet. ' +
+        'Set confirmed=true only when you have actually verified the issue is real (e.g. reproduced an IDOR, or a collaborator callback fired); ' +
+        'leave it false for a candidate that still needs a human verdict.',
+      {
+        title: z.string().describe('Short finding title, e.g. "IDOR on GET /api/orders/{id}"'),
+        severity: z.enum(['Critical', 'High', 'Medium', 'Low', 'Info']).describe('Severity'),
+        detail: z.string().describe('What the issue is, how it reproduces, and the impact — include the exact param/snippet.'),
+        flow_id: z.string().optional().describe('Related proxy flow id (evidence)'),
+        collaborator_id: z.string().optional().describe('Related collaborator interaction/payload id (evidence for blind/OOB)'),
+        request: z.string().optional().describe('Short request snippet that demonstrates the issue'),
+        confirmed: z.boolean().optional().describe('True if you verified the issue is real; false/omitted = candidate needing review'),
+      },
+      async (args) => {
+        if (!this.findings) return txt('Findings store is not available in this environment.');
+        const f = this.findings.add({
+          source: 'agent',
+          origin: 'Build agent',
+          title: args.title,
+          severity: args.severity,
+          detail: args.detail,
+          status: args.confirmed ? 'confirmed' : 'needs-review',
+          flowId: args.flow_id != null ? String(args.flow_id).replace(/^#/, '') : null,
+          collaboratorId: args.collaborator_id != null ? String(args.collaborator_id) : null,
+          request: args.request || '',
+        });
+        return txt(
+          `Recorded finding #${f.id}: [${f.severity}] ${f.title} (${f.status}).` +
+          ` It's now in the tester's Findings tab for triage.`
+        );
+      }
+    );
+
+    const listFindings = tool(
+      'list_findings',
+      'List the findings recorded so far (across the agent, plugins and manual entries), newest first, with their severity and triage status. ' +
+        'Use it to review what has already been captured before adding more, or to summarise the engagement.',
+      {},
+      async () => {
+        if (!this.findings) return txt('Findings store is not available in this environment.');
+        const all = this.findings.list().slice().reverse();
+        if (!all.length) return txt('No findings recorded yet. Use report_finding to add one.');
+        const lines = all.map(
+          (f) => `#${f.id} [${f.severity}] ${f.title} — ${f.status} (${f.source}${f.evidence && f.evidence.flowId ? ', flow #' + f.evidence.flowId : ''})`
+        );
+        return txt(`${all.length} finding(s), newest first:\n` + lines.join('\n'));
+      }
+    );
+
     this._tools = [listFlows, getFlow, searchFlows, sendReq, openInBrowser, listJsFiles,
       crawlSite, browserNavigate, browserGetLinks, browserClick, browserReadPage,
       browserInspectForms, browserFill, browserSubmit,
       enumSubdomains, sendToRepeater, sendToIntruder, createCollaborator, checkCollaborator,
-      createEmailAccount, listEmailAccounts, checkInbox, readEmail];
+      createEmailAccount, listEmailAccounts, checkInbox, readEmail,
+      reportFinding, listFindings];
     return this._tools;
   }
 
@@ -808,6 +869,8 @@ class Assistant {
       'mcp__proxy__list_email_accounts',
       'mcp__proxy__check_inbox',
       'mcp__proxy__read_email',
+      'mcp__proxy__report_finding',
+      'mcp__proxy__list_findings',
     ];
     const allowedTools = proxyTools.concat(agentMode ? AGENT_TOOLS : READ_ONLY_TOOLS);
 
