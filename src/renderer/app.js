@@ -518,10 +518,35 @@ $('#toComparerBtn').addEventListener('click', () => {
 });
 
 // ========================= context menus =========================
+// Clipboard with a fallback: navigator.clipboard needs a focused, secure
+// context, which isn't guaranteed in the packaged app — fall back to a hidden
+// textarea + execCommand('copy') so Copy buttons work everywhere.
+async function copyText(text) {
+  const s = String(text == null ? '' : text);
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(s);
+      return true;
+    }
+  } catch (_) { /* fall through to execCommand */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = s;
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
 function ctxCopy(text, okMsg) {
-  navigator.clipboard.writeText(String(text == null ? '' : text))
-    .then(() => toast(okMsg))
-    .catch(() => toast('Copy failed'));
+  copyText(text).then((ok) => toast(ok ? okMsg : 'Copy failed'));
 }
 function extractLinks(flow) {
   const body = flow && flow.response && flow.response.body ? flow.response.body : '';
@@ -3025,44 +3050,45 @@ function collabApplyStatus(s) {
   const txt = $('#collabStatusText');
   $('#collabStartBtn').disabled = s.running || s.starting || !s.cloudflared;
   $('#collabStopBtn').disabled = !s.running && !s.starting;
-  $('#collabGenBtn').disabled = !s.running;
   if (!s.cloudflared) txt.textContent = 'cloudflared not found — run: brew install cloudflared';
   else if (s.starting) txt.textContent = 'Starting tunnel…';
   else if (s.running) txt.textContent = 'Tunnel live';
   else txt.textContent = 'Stopped';
-  // #collabUrl holds the last GENERATED payload URL (set by Generate), not the
-  // base tunnel URL — so don't clobber it on status updates. Only clear it and
-  // the copy button when the tunnel isn't up.
+  // #collabUrl holds the payload URL, auto-minted when the tunnel comes up.
+  // Clear it and disable Copy whenever the tunnel isn't running.
   if (!s.running) {
     $('#collabUrl').textContent = '';
     $('#collabCopyBtn').disabled = true;
   }
 }
+// Mint a payload URL and show it with Copy enabled. Starting the tunnel does
+// this automatically, so there's no separate "Generate payload" step: once the
+// tunnel is live you always have a ready-to-copy OOB URL.
+async function ensureCollabPayload(force) {
+  if (!force && $('#collabUrl').textContent.trim()) return;
+  const p = await api.collabGenerate();
+  if (!p || p.error) { if (p && p.error) toast('⚠ ' + p.error); return; }
+  $('#collabUrl').textContent = p.httpUrl;
+  $('#collabCopyBtn').disabled = false;
+}
 $('#collabStartBtn').addEventListener('click', async () => {
   $('#collabStatusText').textContent = 'Starting tunnel…';
   const s = await api.collabStart();
-  if (s && s.error) toast('⚠ ' + s.error);
+  if (s && s.error) { toast('⚠ ' + s.error); collabApplyStatus(s); return; }
   collabApplyStatus(s);
+  if (s && s.running) {
+    await ensureCollabPayload(true);
+    toast('Tunnel live — payload URL ready, click Copy');
+  }
 });
 $('#collabStopBtn').addEventListener('click', async () => {
   collabApplyStatus(await api.collabStop());
 });
-$('#collabGenBtn').addEventListener('click', async () => {
-  const p = await api.collabGenerate();
-  if (p.error) { toast('⚠ ' + p.error); return; }
-  $('#collabUrl').textContent = p.httpUrl;
-  $('#collabCopyBtn').disabled = false;
-  toast('Payload generated — click Copy to grab the URL');
-});
 $('#collabCopyBtn').addEventListener('click', async () => {
   const url = $('#collabUrl').textContent.trim();
-  if (!url) { toast('Generate a payload first'); return; }
-  try {
-    await navigator.clipboard.writeText(url);
-    toast('Payload URL copied');
-  } catch (_) {
-    toast('⚠ Could not copy to clipboard');
-  }
+  if (!url) { toast('Start the tunnel first'); return; }
+  const ok = await copyText(url);
+  toast(ok ? 'Payload URL copied' : '⚠ Could not copy to clipboard');
 });
 let collabFilter = '';
 // Free-text filter across the whole interaction — the table fields (method,
@@ -3888,7 +3914,9 @@ window.addEventListener('keydown', async (e) => {
   renderScopeTable();
   await mrReload();
   mrLoadForm(null);
-  collabApplyStatus(await api.collabStatus());
+  const collabInit = await api.collabStatus();
+  collabApplyStatus(collabInit);
+  if (collabInit && collabInit.running) await ensureCollabPayload(); // tunnel already up → show a URL to copy
   const prevInteractions = await api.collabList();
   prevInteractions.forEach((r) => collabRows.set(r.id, r));
   renderCollabTable();
