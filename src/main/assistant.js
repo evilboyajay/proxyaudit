@@ -520,9 +520,20 @@ class Assistant {
           return txt('No interactions yet' + (args.payload_id ? ` for payload ${args.payload_id}` : '') +
             '. The target has not called back. Blind/OOB callbacks can lag — retry after a moment, and confirm the payload was actually accepted/stored.');
         }
-        const lines = hits.map((h) =>
-          `#${h.id} [${new Date(h.ts).toTimeString().slice(0, 8)}] ${h.method} ${h.url} from ${h.remote || '?'}${h.payload ? ' (payload ' + h.payload + ')' : ''}`
-        );
+        const lines = hits.map((h) => {
+          const head = `#${h.id} [${new Date(h.ts).toTimeString().slice(0, 8)}] ${h.method} ${h.url} from ${h.remote || '?'}${h.payload ? ' (payload ' + h.payload + ')' : ''}`;
+          // Surface the evidence the target actually sent: its user-agent (which
+          // client/library made the server-side fetch) and the request body
+          // (e.g. data exfiltrated via XXE or a blind injection) — bounded so a
+          // batch of callbacks stays readable.
+          const hdrs = h.headers || {};
+          const ua = hdrs['user-agent'] || hdrs['User-Agent'];
+          const body = (h.body || '').trim();
+          const extra = [];
+          if (ua) extra.push(`    user-agent: ${ua}`);
+          if (body) extra.push(`    body: ${body.slice(0, 600).replace(/\s+/g, ' ')}${body.length > 600 ? '…' : ''}`);
+          return head + (extra.length ? '\n' + extra.join('\n') : '');
+        });
         return txt(`${hits.length} interaction(s), newest first:\n` + lines.join('\n') +
           '\n\nA callback here is strong evidence the target fetched your URL server-side (blind/OOB confirmed).');
       }

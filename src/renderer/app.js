@@ -3051,9 +3051,23 @@ $('#collabCopyBtn').addEventListener('click', async () => {
     toast('⚠ Could not copy to clipboard');
   }
 });
+let collabFilter = '';
+// Free-text filter across the whole interaction — the table fields (method,
+// path/URL, payload id, source IP) AND the captured request headers and body —
+// case-insensitive, like the proxy history filter which searches message text.
+function collabMatches(r, q) {
+  if (!q) return true;
+  const headers = r.headers
+    ? Object.entries(r.headers).map(([k, v]) => `${k}: ${v}`).join('\n')
+    : '';
+  const hay = `${r.method} ${r.url} ${r.payload || ''} ${r.remote || ''}\n${headers}\n${r.body || ''}`.toLowerCase();
+  return hay.includes(q);
+}
 function renderCollabTable() {
-  $('#collabCount').textContent = collabRows.size;
-  const rows = [...collabRows.values()].sort((a, b) => b.id - a.id);
+  const q = collabFilter.trim().toLowerCase();
+  const all = [...collabRows.values()].sort((a, b) => b.id - a.id);
+  const rows = q ? all.filter((r) => collabMatches(r, q)) : all;
+  $('#collabCount').textContent = q ? `${rows.length}/${all.length}` : all.length;
   $('#collabBody').innerHTML = rows
     .map(
       (r) =>
@@ -3079,6 +3093,15 @@ $('#collabBody').addEventListener('click', async (e) => {
   const headers = Object.entries(rec.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
   $('#collabRaw').textContent =
     `${rec.method} ${rec.url} HTTP/${rec.httpVersion}\nFrom: ${rec.remote}\n\n${headers}\n\n${rec.body || ''}`;
+});
+$('#collabFilter').addEventListener('input', (e) => {
+  collabFilter = e.target.value;
+  renderCollabTable();
+});
+$('#collabClearBtn').addEventListener('click', () => {
+  collabFilter = '';
+  $('#collabFilter').value = '';
+  renderCollabTable();
 });
 api.on('evt:collab-interaction', (rec) => {
   collabRows.set(rec.id, rec);
